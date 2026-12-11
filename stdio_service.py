@@ -29,11 +29,19 @@ def serve():
         session=session_for(model,'CUDAExecutionProvider')
         from structural.inference_trace import ObservedSession
         observed_session=ObservedSession(session)
+        diagnostic_request=False
         def detector(path,model_path):
             cv2.setRNGSeed(0)
             observed_session.begin_request()
-            result=detect(path,model_path=model_path,predictor=partial(_predict,session=observed_session,batch_size=None))
+            args=dict(model_path=model_path,predictor=partial(_predict,session=observed_session,batch_size=None))
+            details=None
+            if diagnostic_request:
+                from structural.diagnostics import observe
+                result,details=observe(detect,path,**args)
+            else:
+                result=detect(path,**args)
             result['inference_profile']=dict(calls=observed_session.calls)
+            if details is not None:result['inference_profile']['diagnostic']=details
             return result
         service=StructuralService('local-process-only-token-000000000000',model,detector=detector,
             preloader=lambda _:session,source_url=os.environ.get('HOMR_SOURCE_URL',''))
@@ -50,6 +58,7 @@ def serve():
                 raise ValueError('Invalid local image path')
             data=source.read_bytes()
             if sha256(data).hexdigest()!=request['sha256']:raise ValueError('Image identity changed')
+            diagnostic_request=request.get('profile_cpu') is True
             with redirect_stdout(sys.stderr):
                 result=service.detect('Bearer local-process-only-token-000000000000',data,request['sha256'])
             result.update(source=str(source),runtime='runpod-cuda')
