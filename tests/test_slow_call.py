@@ -32,6 +32,16 @@ class SlowCallTests(unittest.TestCase):
         self.assertIn('test-job', stream.getvalue())
         self.assertTrue(all(c['all_threads'] for c in calls))
 
+    def test_native_timer_arms_and_cancels_on_error(self):
+        with patch('structural.slow_call.faulthandler.dump_traceback_later') as arm, \
+             patch('structural.slow_call.faulthandler.cancel_dump_traceback_later') as cancel:
+            with self.assertRaisesRegex(ValueError, 'original'):
+                with watch_slow_call('test', {}, after=8, stream=io.StringIO()):
+                    raise ValueError('original')
+            arm.assert_called_once()
+            self.assertTrue(arm.call_args.kwargs['repeat'])
+            cancel.assert_called_once()
+
     def test_exception_is_preserved_and_observer_stops(self):
         stream = io.StringIO()
         with patch('structural.slow_call.faulthandler.dump_traceback') as dump:
