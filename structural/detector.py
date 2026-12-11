@@ -67,22 +67,27 @@ def _predict(prepared, model, *, session=None, batch_size=2):
     # and its average-then-cast merge. Small batches bound phone peak memory.
     height,width=preprocessed.shape;window=320
     total=np.zeros((height,width),np.uint16);weights=np.zeros((height,width),np.uint8)
-    tiles=[];positions=[]
+    tile_count=len(range(0,max(height,window),window))*len(range(0,max(width,window),window))
+    capacity=tile_count if batch_size is None or batch_size<=0 else min(batch_size,tile_count)
+    # Cut directly into the contiguous inference input. Previously every tile
+    # was allocated separately and np.stack copied the whole page a second time.
+    batch=np.empty((capacity,3,window,window),dtype=np.float32)
+    positions=[]
     def flush():
-        if not tiles:return
-        output=infer(np.ascontiguousarray(np.stack(tiles),dtype=np.float32))
+        if not positions:return
+        output=infer(batch[:len(positions)])
         for scores,(y,x,h,w) in zip(output,positions):
             total[y:y+h,x:x+w] += np.argmax(scores,axis=0)[:h,:w].astype(np.uint16)
             weights[y:y+h,x:x+w] += 1
-        tiles.clear();positions.clear()
+        positions.clear()
     for yy in range(0,max(height,window),window):
         y=max(0,min(yy,height-window))
         for xx in range(0,max(width,window),window):
             x=max(0,min(xx,width-window));h=min(window,height-y);w=min(window,width-x)
-            tile=np.full((3,window,window),255,dtype=np.float32)
+            tile=batch[len(positions)];tile.fill(255)
             tile[:,:h,:w]=preprocessed[y:y+h,x:x+w]
-            tiles.append(tile);positions.append((y,x,h,w))
-            if batch_size is not None and len(tiles)==batch_size:flush()
+            positions.append((y,x,h,w))
+            if len(positions)==capacity:flush()
     # Labels are nonnegative small integers. Integer floor division is exactly
     # the former average-then-cast rule, without page-sized float/int64 copies.
     flush();np.floor_divide(total,np.maximum(weights,1),out=total)
