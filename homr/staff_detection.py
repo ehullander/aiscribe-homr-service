@@ -337,7 +337,9 @@ def find_staff_anchors(
     over or interrupt symbols which are always on staffs
     (and never above or beyond them like notes can be).
     """
+    from homr.bounding_boxes import BoundingBoxIndex
     result: list[StaffAnchor] = []
+    staff_index = BoundingBoxIndex(staff_lines)
 
     for center_symbol in anchor_symbols:
         # As the symbol disconnects the staff lines it's the hardest to detect them at the center.
@@ -363,7 +365,7 @@ def find_staff_anchors(
             estimated_unit_size = round(symbol.size[1] / (constants.number_of_lines_on_a_staff - 1))
             thickened_bar_line = symbol.make_box_taller(estimated_unit_size)
             overlapping_staff_lines = [
-                line for line in staff_lines if line.is_intersecting(thickened_bar_line)
+                line for line in staff_index.candidates(thickened_bar_line) if line.is_intersecting(thickened_bar_line)
             ]
             connected_lines = connect_staff_lines(overlapping_staff_lines, estimated_unit_size)
             if len(connected_lines) > constants.number_of_lines_on_a_staff:

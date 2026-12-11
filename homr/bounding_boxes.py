@@ -53,6 +53,16 @@ class AnyPolygon(DebugDrawable):
 
     def __init__(self, polygon: Any):
         self.polygon = polygon
+        points = np.asarray(polygon).reshape(-1, 2)
+        if len(points) and np.isfinite(points).all():
+            # Polygon integer conversion / float32 rectangle arithmetic can
+            # differ at an edge. Expand conservatively; the original exact
+            # intersection predicate still decides every surviving pair.
+            pad = max(2.0, float(np.abs(points).max()) * 1e-6)
+            self._overlap_bounds = (*((points.min(0) - pad).tolist()),
+                                    *((points.max(0) + pad).tolist()))
+        else:
+            self._overlap_bounds = (-np.inf, -np.inf, np.inf, np.inf)
 
 
 class BoundingBox(AnyPolygon):
@@ -493,6 +503,20 @@ def _get_box_for_whole_group(groups: list[list[AngledBoundingBox]]) -> list[Rota
     return result
 
 
+class BoundingBoxIndex:
+    """Conservative candidate filter; retains input order and exact predicates."""
+    def __init__(self, boxes):
+        self.boxes = list(boxes)
+        self.bounds = np.asarray([box._overlap_bounds for box in self.boxes],
+                                 dtype=np.float64).reshape(-1, 4)
+
+    def candidates(self, box):
+        left, top, right, bottom = box._overlap_bounds
+        b = self.bounds
+        keep = (b[:, 0] <= right) & (b[:, 2] >= left) & (b[:, 1] <= bottom) & (b[:, 3] >= top)
+        return [self.boxes[i] for i in np.flatnonzero(keep)]
+
+
 class UnionFind:
     def __init__(self, n: int):
         self.parent: list[int] = list(range(n))
@@ -522,9 +546,21 @@ def _merge_groups_optimized(groups: list[list[AngledBoundingBox]]) -> list[list[
     n = len(groups)
     uf = UnionFind(n)
 
-    # Try to find overlaps and union groups that overlap
+    # Exclude disjoint group envelopes in bulk. Keep the original i/j order
+    # (including union order), and use the unchanged polygon predicate.
+    envelopes = np.asarray([
+        [min(b._overlap_bounds[0] for b in group),
+         min(b._overlap_bounds[1] for b in group),
+         max(b._overlap_bounds[2] for b in group),
+         max(b._overlap_bounds[3] for b in group)] if group
+        else [-np.inf, -np.inf, np.inf, np.inf]
+        for group in groups], dtype=np.float64).reshape(-1, 4)
     for i in range(n):
-        for j in range(i + 1, n):
+        left, top, right, bottom = envelopes[i]
+        b = envelopes[i + 1:]
+        keep = (b[:, 0] <= right) & (b[:, 2] >= left) & (b[:, 1] <= bottom) & (b[:, 3] >= top)
+        for offset in np.flatnonzero(keep):
+            j = i + 1 + int(offset)
             if _do_groups_overlap(groups[i], groups[j]):
                 uf.union(i, j)
 
