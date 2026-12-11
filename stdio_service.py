@@ -14,6 +14,9 @@ import sys
 def serve():
     output=sys.stdout
     with redirect_stdout(sys.stderr):
+        from gpu_benchmark import verify_release
+        if verify_release()!=os.environ.get('HOMR_SOURCE_COMMIT'):
+            raise RuntimeError('HOMR source identity mismatch')
         import cv2
         from service import StructuralService,MODEL_SHA256
         from structural.detector import detect,_predict
