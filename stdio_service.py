@@ -3,7 +3,6 @@
 One JSON request/reply per line. It has no network credentials or SQL access.
 """
 from contextlib import redirect_stdout
-from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -28,12 +27,18 @@ def serve():
         model=Path(__file__).parent/'models/segnet.onnx'
         session=session_for(model,'CUDAExecutionProvider')
         from structural.inference_trace import ObservedSession
+        from structural.slow_call import watch_slow_call
         observed_session=ObservedSession(session)
         diagnostic_request=False
+        request_context={}
+        def predict(prepared,model):
+            with watch_slow_call('homr_prediction',dict(request_context,
+                    worker_id=service.worker_id,shape=list(prepared.shape),pid=os.getpid())):
+                return _predict(prepared,model,session=observed_session,batch_size=None)
         def detector(path,model_path):
             cv2.setRNGSeed(0)
             observed_session.begin_request()
-            args=dict(model_path=model_path,predictor=partial(_predict,session=observed_session,batch_size=None))
+            args=dict(model_path=model_path,predictor=predict)
             details=None
             if diagnostic_request:
                 from structural.diagnostics import observe
@@ -59,6 +64,8 @@ def serve():
             data=source.read_bytes()
             if sha256(data).hexdigest()!=request['sha256']:raise ValueError('Image identity changed')
             diagnostic_request=request.get('profile_cpu') is True
+            request_context=dict(request_id=str(request.get('id',''))[:96],
+                                 job_id=str(request.get('job_id',''))[:96])
             with redirect_stdout(sys.stderr):
                 result=service.detect('Bearer local-process-only-token-000000000000',data,request['sha256'])
             result.update(source=str(source),runtime='runpod-cuda')
