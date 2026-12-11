@@ -3,6 +3,7 @@
 SPDX-License-Identifier: AGPL-3.0-or-later
 """
 from functools import lru_cache
+import os
 
 
 @lru_cache(maxsize=2)
@@ -11,7 +12,10 @@ def session_for(model, provider='CPUExecutionProvider'):
     if provider not in ('CPUExecutionProvider','CUDAExecutionProvider'):
         raise ValueError('Unsupported inference provider')
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 2
+    value = os.environ.get('JAMSCRIBE_CPU_THREADS') if provider == 'CUDAExecutionProvider' else None
+    if value not in (None, '', '2', '4', '8'):
+        raise ValueError('Invalid worker CPU thread setting')
+    options.intra_op_num_threads = int(value) if value else 2
     options.inter_op_num_threads = 1
     providers = [provider]
     if provider == 'CUDAExecutionProvider':

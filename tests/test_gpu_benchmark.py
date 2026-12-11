@@ -1,4 +1,5 @@
 import sys
+import os
 import unittest
 from unittest.mock import Mock,patch
 import numpy as np
@@ -31,6 +32,16 @@ class GpuBenchmarkTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'did not initialize'):
                 runtime.session_for('unused','CUDAExecutionProvider')
         self.assertEqual(ort.InferenceSession.call_args.kwargs['providers'],[('CUDAExecutionProvider',{'use_tf32':0})])
+
+    def test_worker_thread_setting_changes_cuda_cpu_work_only(self):
+        for count in ('4','8'):
+            ort=Mock();ort.InferenceSession.return_value.get_providers.return_value=['CUDAExecutionProvider']
+            runtime.session_for.cache_clear()
+            with patch.dict(sys.modules,onnxruntime=ort),patch.dict(os.environ,JAMSCRIBE_CPU_THREADS=count):
+                runtime.session_for('unused','CUDAExecutionProvider')
+                self.assertEqual(ort.SessionOptions.return_value.intra_op_num_threads,int(count))
+                runtime.session_for('unused-cpu','CPUExecutionProvider')
+                self.assertEqual(ort.SessionOptions.return_value.intra_op_num_threads,2)
 
     def test_default_cpu_provider_is_preserved(self):
         ort=Mock()

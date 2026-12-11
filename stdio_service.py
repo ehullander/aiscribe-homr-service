@@ -18,6 +18,10 @@ def serve():
         if verify_release()!=os.environ.get('HOMR_SOURCE_COMMIT'):
             raise RuntimeError('HOMR source identity mismatch')
         import cv2
+        configured_threads=os.environ.get('JAMSCRIBE_CPU_THREADS')
+        if configured_threads not in (None, '', '2', '4', '8'):
+            raise ValueError('Invalid worker CPU thread setting')
+        if configured_threads:cv2.setNumThreads(int(configured_threads))
         from service import StructuralService,MODEL_SHA256
         from structural.detector import detect,_predict
         from structural.runtime import session_for
@@ -29,7 +33,9 @@ def serve():
         service=StructuralService('local-process-only-token-000000000000',model,detector=detector,
             preloader=lambda _:session,source_url=os.environ.get('HOMR_SOURCE_URL',''))
         service.prepare()
-    output.write(json.dumps(dict(ready=True,model_sha256=MODEL_SHA256,provider='CUDAExecutionProvider'))+'\n');output.flush()
+    output.write(json.dumps(dict(ready=True,model_sha256=MODEL_SHA256,provider='CUDAExecutionProvider',
+        cpu_config=dict(opencv_threads=cv2.getNumThreads(),ort_intra_threads=session.get_session_options().intra_op_num_threads,
+                        ort_inter_threads=session.get_session_options().inter_op_num_threads)))+'\n');output.flush()
     for line in sys.stdin:
         request={}
         try:
