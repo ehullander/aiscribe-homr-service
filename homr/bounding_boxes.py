@@ -49,6 +49,8 @@ class DebugDrawable(ABC):
 
 
 class AnyPolygon(DebugDrawable):
+    _overlap_radius = None
+
     def __init__(self, polygon: Any):
         self.polygon = polygon
 
@@ -65,6 +67,7 @@ class BoundingBox(AnyPolygon):
         self.center = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
         self.size = (box[2] - box[0], box[3] - box[1])
         self.rotated_box = (self.center, self.size, 0)
+        self._overlap_radius = max(self.size)
         self.size = (box[2] - box[0], box[3] - box[1])
         super().__init__(cv2.boxPoints(self.rotated_box).astype(np.int64))
 
@@ -127,6 +130,7 @@ class AngledBoundingBox(AnyPolygon):
             self.box = ((box[0][0], box[0][1]), (box[1][0], box[1][1]), angle)
         self.center = self.box[0]
         self.size = self.box[1]
+        self._overlap_radius = max(self.size)
         self.angle = self.box[2]
         self.top_left, self.bottom_left, self.top_right, self.bottom_right = (
             calculate_edges_of_rotated_rectangle(self.box)
@@ -151,22 +155,13 @@ class AngledBoundingBox(AnyPolygon):
         If this returns True, the two shapes might touch and further checks are necessary.
         """
 
-        # Get the centers and major axes of the rectangles
-        center1, axes1, _ = self.box
-        center2: Sequence[float]
-        axes2: Sequence[float]
-        if isinstance(other, BoundingBox):
-            center2, axes2, _ = (
-                other.rotated_box
-            )  # (variable) rotated_box: tuple[tuple[float, float], tuple[int, int], Literal[0]]
-        elif isinstance(other, AngledBoundingBox):
-            center2, axes2, _ = (
-                other.box
-            )  # (variable) box: tuple[tuple[float, float], tuple[int, int], float]
-        else:
+        # These shape dimensions are fixed at construction. This hot broad-phase
+        # runs hundreds of thousands of times per page; avoid repeated ABC
+        # subclass checks and max() calls without changing the distance rule.
+        if other._overlap_radius is None:
             raise ValueError(f"Unknown type {type(other)}")
-        major_axis1 = max(axes1)
-        major_axis2 = max(axes2)
+        center1, center2 = self.center, other.center
+        major_axis1, major_axis2 = self._overlap_radius, other._overlap_radius
 
         # Calculate the distance between the centers
         distance = ((center1[0] - center2[0]) ** 2 + (center1[1] - center2[1]) ** 2) ** 0.5
