@@ -6,6 +6,7 @@ WORKDIR /opt/homr
 COPY requirements-gpu-benchmark.txt ./
 RUN python -m pip install --no-cache-dir -r requirements-gpu-benchmark.txt && python -m pip check
 COPY . ./
+RUN python -c 'from gpu_benchmark import verify_release; print(verify_release())'
 ARG HOMR_BENCHMARK_COMMIT
 ENV HOMR_BENCHMARK_COMMIT=$HOMR_BENCHMARK_COMMIT
 CMD ["python", "-u", "gpu_benchmark.py"]

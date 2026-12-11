@@ -3,7 +3,7 @@
 This benchmark is based on production source `67e278e1d41172397f8bd7c69b64ca375722b146`.
 It has no production route change and is not deployed. The Azure adapter still defaults to CPU, two tiles per batch.
 
-`gpu_benchmark.py` compares CPU batches of two with a single CUDA batch per uploaded PNG. It uses the pinned model SHA `6ed36640db4ef5d223098b6d5efe4eda97c66b24a2c72faab8a018c749003a8d` and ONNX Runtime 1.24.2 for both branches. Geometry extraction stays on CPU. CUDA TF32 is disabled. GPU provider initialization must succeed; silent fallback to CPU fails the benchmark.
+`gpu_benchmark.py` compares CPU batches of two with a single CUDA batch per uploaded PNG. It uses the pinned model SHA `6ed36640db4ef5d223098b6d5efe4eda97c66b24a2c72faab8a018c749003a8d` and ONNX Runtime GPU 1.24.4 for both branches. A 1.24.2 GPU wheel is unavailable for this Python platform; failed build `caw` retains that evidence. Azure CPU remains on 1.24.2. Compare the worker's CPU branch against Azure first to expose any runtime-patch or host effect, then compare its GPU branch against its CPU branch. Geometry extraction stays on CPU. CUDA TF32 is disabled. GPU provider initialization must succeed; silent fallback to CPU fails the benchmark.
 
 Input: `input` with `chart`, `page`, `image_base64`, `source_sha256`. Output: full CPU/GPU geometry, exact mask differences, per-batch inference timing, model/session load time, detector time, provider and GPU identities. Each branch resets the OpenCV RNG to zero to isolate provider variation in this diagnostic experiment; no chart, geometry or mask result is cached. Only model sessions are reused.
 

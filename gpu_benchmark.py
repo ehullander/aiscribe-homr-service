@@ -16,6 +16,16 @@ from service import MODEL_SHA256
 MASKS=('notehead','symbols','staff','clefs_keys','stems_rest')
 
 
+def verify_release(root=None):
+    root=Path(root or Path(__file__).parent)
+    info=json.loads((root/'build-info.json').read_bytes())
+    for name,digest in {**info['files'],**info['assets']}.items():
+        path=root/name
+        if not path.resolve().is_relative_to(root.resolve()) or sha256(path.read_bytes()).hexdigest()!=digest:
+            raise RuntimeError('Benchmark release integrity mismatch')
+    return info['source_commit']
+
+
 def handler(job):
     import cv2
     import numpy as np
@@ -73,5 +83,7 @@ def handler(job):
 
 
 if __name__=='__main__':
+    if verify_release()!=os.environ.get('HOMR_BENCHMARK_COMMIT'):
+        raise RuntimeError('Benchmark commit identity mismatch')
     import runpod
     runpod.serverless.start({'handler':handler})
