@@ -51,7 +51,7 @@ def warmup():
                 total_seconds=round(finished-started, 6))
 
 
-def _predict(prepared, model):
+def _predict(prepared, model, *, session=None, batch_size=2):
     from homr.model import InputPredictions
     import cv2
     preprocessed=cv2.createCLAHE(clipLimit=1.0,tileGridSize=(8,8)).apply(cv2.cvtColor(prepared,cv2.COLOR_BGR2GRAY))
@@ -61,7 +61,7 @@ def _predict(prepared, model):
         infer=lambda batch:unpack(_aiscribe_vision.infer(str(model),batch))
     else:
         from .runtime import session_for
-        session=session_for(model)
+        session=session if session is not None else session_for(model)
         infer=lambda batch:session.run(['output'],{'input':batch})[0]
     # Match HOMR's non-overlapping 320px grid, including repeated edge tiles
     # and its average-then-cast merge. Small batches bound phone peak memory.
@@ -82,7 +82,7 @@ def _predict(prepared, model):
             tile=np.full((3,window,window),255,dtype=np.float32)
             tile[:,:h,:w]=preprocessed[y:y+h,x:x+w]
             tiles.append(tile);positions.append((y,x,h,w))
-            if len(tiles)==2:flush()
+            if batch_size is not None and len(tiles)==batch_size:flush()
     # Labels are nonnegative small integers. Integer floor division is exactly
     # the former average-then-cast rule, without page-sized float/int64 copies.
     flush();np.floor_divide(total,np.maximum(weights,1),out=total)
@@ -115,7 +115,7 @@ def _staff_anchor_candidates(bars, fragments):
     return candidates
 
 
-def detect(source: Path, *, model_path: Path | None=None):
+def detect(source: Path, *, model_path: Path | None=None, predictor=None):
     started=perf_counter()
     if available():
         from .native_cv import install
@@ -133,7 +133,7 @@ def detect(source: Path, *, model_path: Path | None=None):
     prepared=resize_image(original)
     source_hash=hashlib.sha256(source.read_bytes()).hexdigest()
     prediction_started=perf_counter()
-    prediction=_predict(prepared,model)
+    prediction=(predictor or _predict)(prepared,model)
     prediction_seconds=perf_counter()-prediction_started
     geometry_started=perf_counter()
     debug=Debug(prediction.original,str(source),False)

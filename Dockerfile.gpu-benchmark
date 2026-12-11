@@ -1,0 +1,11 @@
+FROM python:3.13.7-slim-bookworm
+ENV PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/homr
+COPY requirements-gpu-benchmark.txt ./
+RUN python -m pip install --no-cache-dir -r requirements-gpu-benchmark.txt && python -m pip check
+COPY . ./
+ARG HOMR_BENCHMARK_COMMIT
+ENV HOMR_BENCHMARK_COMMIT=$HOMR_BENCHMARK_COMMIT
+CMD ["python", "-u", "gpu_benchmark.py"]

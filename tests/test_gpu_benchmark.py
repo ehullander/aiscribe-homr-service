@@ -1,0 +1,43 @@
+import sys
+import unittest
+from unittest.mock import Mock,patch
+import numpy as np
+from structural import detector,runtime
+
+
+class GpuBenchmarkTests(unittest.TestCase):
+    def test_page_batch_retains_exact_tiles_and_merged_masks(self):
+        image=np.random.default_rng(13).integers(0,256,size=(650,470,3),dtype=np.uint8)
+        class Session:
+            def __init__(self):self.batches=[]
+            def run(self,outputs,inputs):
+                batch=inputs['input'];self.batches.append(batch.copy())
+                # Deterministic labels that depend on the exact submitted ink.
+                return [np.eye(6,dtype=np.float32)[batch[:,0].astype(np.uint8)%6].transpose(0,3,1,2)]
+        cpu,gpu=Session(),Session()
+        a=detector._predict(image,'unused',session=cpu,batch_size=2)
+        b=detector._predict(image,'unused',session=gpu,batch_size=None)
+        self.assertEqual(len(cpu.batches),3)
+        self.assertEqual(len(gpu.batches),1)
+        np.testing.assert_array_equal(np.concatenate(cpu.batches),gpu.batches[0])
+        for key in ('preprocessed','notehead','staff','symbols','clefs_keys','stems_rest'):
+            np.testing.assert_array_equal(getattr(a,key),getattr(b,key))
+
+    def test_cuda_session_rejects_silent_cpu_fallback(self):
+        ort=Mock()
+        ort.InferenceSession.return_value.get_providers.return_value=['CPUExecutionProvider']
+        runtime.session_for.cache_clear()
+        with patch.dict(sys.modules,onnxruntime=ort):
+            with self.assertRaisesRegex(RuntimeError,'did not initialize'):
+                runtime.session_for('unused','CUDAExecutionProvider')
+        self.assertEqual(ort.InferenceSession.call_args.kwargs['providers'],[('CUDAExecutionProvider',{'use_tf32':0})])
+
+    def test_default_cpu_provider_is_preserved(self):
+        ort=Mock()
+        runtime.session_for.cache_clear()
+        with patch.dict(sys.modules,onnxruntime=ort):runtime.session_for('unused')
+        self.assertEqual(ort.InferenceSession.call_args.kwargs['providers'],['CPUExecutionProvider'])
+        ort.preload_dlls.assert_not_called()
+
+
+if __name__=='__main__':unittest.main()
