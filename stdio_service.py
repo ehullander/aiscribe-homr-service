@@ -27,9 +27,14 @@ def serve():
         from structural.runtime import session_for
         model=Path(__file__).parent/'models/segnet.onnx'
         session=session_for(model,'CUDAExecutionProvider')
+        from structural.inference_trace import ObservedSession
+        observed_session=ObservedSession(session)
         def detector(path,model_path):
             cv2.setRNGSeed(0)
-            return detect(path,model_path=model_path,predictor=partial(_predict,session=session,batch_size=None))
+            observed_session.begin_request()
+            result=detect(path,model_path=model_path,predictor=partial(_predict,session=observed_session,batch_size=None))
+            result['inference_profile']=dict(calls=observed_session.calls)
+            return result
         service=StructuralService('local-process-only-token-000000000000',model,detector=detector,
             preloader=lambda _:session,source_url=os.environ.get('HOMR_SOURCE_URL',''))
         service.prepare()
