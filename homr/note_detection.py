@@ -2,7 +2,7 @@ import cv2.typing as cvt
 import numpy as np
 
 from homr import constants
-from homr.bounding_boxes import BoundingEllipse, DebugDrawable, RotatedBoundingBox
+from homr.bounding_boxes import BoundingEllipse, DebugDrawable, RotatedBoundingBox, possible_touch_matrix
 from homr.model import Note, Staff, StemDirection
 from homr.simple_logging import eprint
 from homr.type_definitions import NDArray
@@ -127,10 +127,14 @@ def combine_noteheads_with_stems(
     result = []
     noteheads = sorted(noteheads, key=lambda notehead: notehead.box[0][1])
     used_stems = set()
-    for notehead in noteheads:
-        thickened_notehead = notehead.make_box_thicker(15)
+    thickened = [notehead.make_box_thicker(15) for notehead in noteheads]
+    # Shared broad phase; the exact test still runs on every candidate, in stem order.
+    maybe = possible_touch_matrix(thickened, stems) if thickened and stems else None
+    for index, notehead in enumerate(noteheads):
+        thickened_notehead = thickened[index]
         found_stem = False
-        for stem in stems:
+        for stem_index in np.flatnonzero(maybe[index]) if maybe is not None else ():
+            stem = stems[stem_index]
             if stem.is_overlapping(thickened_notehead):
                 is_stem_above = stem.center[1] < notehead.center[1]
                 if is_stem_above:

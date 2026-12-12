@@ -166,7 +166,10 @@ def detect(source: Path, *, model_path: Path | None=None, predictor=None, rgb=No
     if not notes:raise ValueError('No noteheads available to size staff geometry')
     unit=float(np.median([n.notehead.size[1] for n in notes]))
     noteheads=[n.notehead for n in notes];note_stems=[n.stem for n in notes if n.stem is not None]
-    bars=detect_bar_lines([b for b in candidates if not b.is_overlapping_with_any(noteheads) and not b.is_overlapping_with_any(note_stems)],unit)
+    from homr.bounding_boxes import overlapping_any
+    on_heads=overlapping_any(candidates,noteheads)
+    survivors=[b for b,hit in zip(candidates,on_heads) if not hit]
+    bars=detect_bar_lines([b for b,hit in zip(survivors,overlapping_any(survivors,note_stems)) if not hit],unit)
     anchor_candidates=_staff_anchor_candidates(bars,fragments)
     staffs=detect_staff(debug,prediction.staff,fragments,clefs,anchor_candidates)
     sx=original.shape[1]/prediction.staff.shape[1];sy=original.shape[0]/prediction.staff.shape[0]

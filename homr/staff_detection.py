@@ -6,6 +6,7 @@ import numpy as np
 
 from homr import constants, find_peaks
 from homr.bounding_boxes import (
+    overlapping_any,
     DebugDrawable,
     RotatedBoundingBox,
     create_rotated_bounding_box,
@@ -286,6 +287,8 @@ def connect_staff_lines(
     """
     # With the pop below we are going through the elements from left to right
     sorted_by_right_to_left = sorted(staff_lines, key=lambda box: box.bottom_left[0], reverse=True)
+    tolerance = constants.tolerance_for_staff_line_detection(unit_size)
+    max_gap = constants.max_line_gap_size(unit_size)
     result: list[list[RotatedBoundingBox]] = []
     active_lines_to_check: list[list[RotatedBoundingBox]] = []
     last_cleanup_at_x: float = 0
@@ -309,8 +312,18 @@ def connect_staff_lines(
         if is_short_line:
             continue
         connected = False
+        # Inlined RotatedBoundingBox.is_overlapping_extrapolated(active_line[-1], current)
+        # with per-box terms computed once; same operations in the same order.
+        current = current_staff_line.extrapolation_terms()
         for active_line in active_lines_to_check:
-            if active_line[-1].is_overlapping_extrapolated(current_staff_line, unit_size):
+            last = active_line[-1].extrapolation_terms()
+            left, right = (current, last) if last[0] > current[0] else (last, current)
+            center_x = (left[1] + right[1]) * 0.5
+            if center_x - left[1] - left[2] > max_gap or right[1] - center_x - right[2] > max_gap:
+                continue
+            left_y = (center_x - left[0]) * left[3] + left[4]
+            right_y = (center_x - right[0]) * right[3] + right[4]
+            if abs(left_y - right_y) <= tolerance:
                 active_line.append(current_staff_line)
                 connected = True
         if not connected:
@@ -696,7 +709,8 @@ def predict_other_anchors_from_clefs(
             center_x = zone.start + (zone.stop - zone.start) / 2
             box = ((int(center_x), int(center_y)), (zone.stop - zone.start, int(max_y - min_y)), 0)
             result.append(RotatedBoundingBox(box, np.array([]), 0))
-    return [r for r in result if not r.is_overlapping_with_any(anchor_symbols)]
+    overlaps = overlapping_any(result, anchor_symbols)
+    return [r for r, overlap in zip(result, overlaps) if not overlap]
 
 
 def break_wide_fragments(

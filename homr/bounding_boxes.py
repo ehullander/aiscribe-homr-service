@@ -42,6 +42,34 @@ def do_polygons_overlap(poly1: cvt.MatLike, poly2: cvt.MatLike) -> bool:
     return False
 
 
+def possible_touch_matrix(firsts: Sequence[Any], seconds: Sequence[Any]) -> NDArray:
+    """Broad phase for many pairs at once.
+
+    False only where AngledBoundingBox._can_shapes_possibly_touch is certainly
+    False: the limit is widened by a relative and absolute margin far above
+    float rounding, so callers still run the exact pairwise test on every True.
+    """
+    for shape in (*firsts, *seconds):
+        if shape._overlap_radius is None:
+            raise ValueError(f"Unknown type {type(shape)}")
+    a = np.array([(float(s.center[0]), float(s.center[1])) for s in firsts], dtype=np.float64).reshape(-1, 2)
+    b = np.array([(float(s.center[0]), float(s.center[1])) for s in seconds], dtype=np.float64).reshape(-1, 2)
+    ra = np.array([float(s._overlap_radius) for s in firsts], dtype=np.float64)
+    rb = np.array([float(s._overlap_radius) for s in seconds], dtype=np.float64)
+    distance = np.hypot(a[:, None, 0] - b[None, :, 0], a[:, None, 1] - b[None, :, 1])
+    limit = ra[:, None] + rb[None, :]
+    return distance <= limit * (1 + 1e-9) + 1e-6
+
+
+def overlapping_any(items: Sequence[Any], others: Sequence[Any]) -> list[bool]:
+    """[item.is_overlapping_with_any(others) for item in items], with a shared broad phase."""
+    if not items or not others:
+        return [False] * len(items)
+    maybe = possible_touch_matrix(items, others)
+    return [any(item.is_overlapping(others[j]) for j in np.flatnonzero(maybe[i]))
+            for i, item in enumerate(items)]
+
+
 class DebugDrawable(ABC):
     @abstractmethod
     def draw_onto_image(self, img: NDArray, color: tuple[int, int, int] = (0, 0, 255)) -> None:
@@ -270,6 +298,15 @@ class RotatedBoundingBox(AngledBoundingBox):
             self.contours,
             self.debug_id,
         )
+
+    def extrapolation_terms(self) -> tuple[float, float, float, float, float]:
+        """Fixed per-box values used by is_overlapping_extrapolated, computed once."""
+        terms = self.__dict__.get("_extrapolation_terms")
+        if terms is None:
+            terms = (self.box[0][0], self.center[0], self.size[0] // 2,
+                     math.tan(self.box[2] * math.pi / 180.0), self.box[0][1])
+            self._extrapolation_terms = terms
+        return terms
 
     def get_center_extrapolated(self, x: float) -> float:
         return (x - self.box[0][0]) * np.tan(self.box[2] / 180 * np.pi) + self.box[0][1]
