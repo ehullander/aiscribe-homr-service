@@ -56,6 +56,15 @@ class GpuBenchmarkTests(unittest.TestCase):
         with patch.dict(sys.modules,onnxruntime=ort),patch.dict(os.environ,HOMR_CUDNN_SEARCH='invalid'):
             with self.assertRaises(ValueError):runtime.session_for('bad','CUDAExecutionProvider')
 
+    def test_shared_cuda_libraries_are_loaded_without_changing_cpu(self):
+        ort=Mock();ort.InferenceSession.return_value.get_providers.return_value=['CUDAExecutionProvider']
+        runtime.session_for.cache_clear()
+        with patch.dict(sys.modules,onnxruntime=ort),patch.dict(os.environ,HOMR_CUDA_LIBRARY_DIR='/cuda',HOMR_CUDNN_LIBRARY_DIR='/cudnn'):
+            runtime.session_for('unused','CUDAExecutionProvider')
+        self.assertEqual(ort.preload_dlls.call_count,2)
+        ort.preload_dlls.assert_any_call(cuda=True,cudnn=False,directory='/cuda')
+        ort.preload_dlls.assert_any_call(cuda=False,cudnn=True,directory='/cudnn')
+
     def test_default_cpu_provider_is_preserved(self):
         ort=Mock()
         runtime.session_for.cache_clear()

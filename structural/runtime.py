@@ -19,7 +19,15 @@ def session_for(model, provider='CPUExecutionProvider'):
     options.inter_op_num_threads = 1
     providers = [provider]
     if provider == 'CUDAExecutionProvider':
-        ort.preload_dlls()
+        cuda_dir = os.environ.get('HOMR_CUDA_LIBRARY_DIR')
+        cudnn_dir = os.environ.get('HOMR_CUDNN_LIBRARY_DIR')
+        if cuda_dir or cudnn_dir:
+            if not cuda_dir or not cudnn_dir:
+                raise ValueError('Both shared CUDA library directories are required')
+            ort.preload_dlls(cuda=True, cudnn=False, directory=cuda_dir)
+            ort.preload_dlls(cuda=False, cudnn=True, directory=cudnn_dir)
+        else:
+            ort.preload_dlls()
         search = os.environ.get('HOMR_CUDNN_SEARCH')
         if search not in (None, '', 'EXHAUSTIVE', 'HEURISTIC', 'DEFAULT'):
             raise ValueError('Invalid HOMR cuDNN search policy')
