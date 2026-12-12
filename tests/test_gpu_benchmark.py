@@ -34,7 +34,7 @@ class GpuBenchmarkTests(unittest.TestCase):
         self.assertEqual(ort.InferenceSession.call_args.kwargs['providers'],[('CUDAExecutionProvider',{'use_tf32':0})])
 
     def test_worker_thread_setting_changes_cuda_cpu_work_only(self):
-        for count in ('4','8'):
+        for count in ('1','3','4','8'):
             ort=Mock();ort.InferenceSession.return_value.get_providers.return_value=['CUDAExecutionProvider']
             runtime.session_for.cache_clear()
             with patch.dict(sys.modules,onnxruntime=ort),patch.dict(os.environ,JAMSCRIBE_CPU_THREADS=count):
@@ -42,6 +42,19 @@ class GpuBenchmarkTests(unittest.TestCase):
                 self.assertEqual(ort.SessionOptions.return_value.intra_op_num_threads,int(count))
                 runtime.session_for('unused-cpu','CPUExecutionProvider')
                 self.assertEqual(ort.SessionOptions.return_value.intra_op_num_threads,2)
+
+    def test_cuda_search_policy_is_explicit_and_cpu_is_unchanged(self):
+        ort=Mock();ort.InferenceSession.return_value.get_providers.return_value=['CUDAExecutionProvider']
+        for search in ('HEURISTIC', 'DEFAULT', 'EXHAUSTIVE'):
+            runtime.session_for.cache_clear()
+            with patch.dict(sys.modules,onnxruntime=ort),patch.dict(os.environ,HOMR_CUDNN_SEARCH=search):
+                runtime.session_for('unused','CUDAExecutionProvider')
+                self.assertEqual(ort.InferenceSession.call_args.kwargs['providers'], [('CUDAExecutionProvider', {'use_tf32':0, 'cudnn_conv_algo_search':search})])
+                runtime.session_for('cpu','CPUExecutionProvider')
+                self.assertEqual(ort.InferenceSession.call_args.kwargs['providers'], ['CPUExecutionProvider'])
+        runtime.session_for.cache_clear()
+        with patch.dict(sys.modules,onnxruntime=ort),patch.dict(os.environ,HOMR_CUDNN_SEARCH='invalid'):
+            with self.assertRaises(ValueError):runtime.session_for('bad','CUDAExecutionProvider')
 
     def test_default_cpu_provider_is_preserved(self):
         ort=Mock()
