@@ -225,11 +225,33 @@ def find_raw_staffs_by_connecting_line_fragments(
                 staff_lines.append(anchor_line)
         if existing_staff:
             staffs.remove(existing_staff)
-            staffs.append(existing_staff.merge(RawStaff(staff_id, staff_lines, [anchor])))
+            staffs.append(existing_staff.merge(_PendingStaff(staff_id, staff_lines, [anchor])))
         else:
-            staffs.append(RawStaff(staff_id, staff_lines, [anchor]))
+            staffs.append(_PendingStaff(staff_id, staff_lines, [anchor]))
         staff_id += 1
-    return staffs
+    # Only lines and anchors are consulted while staffs are assembled; the outline
+    # (cv2.minAreaRect over every contour) is built once per final staff instead of
+    # twice for every anchor merged into it.
+    return [RawStaff(staff.staff_id, staff.lines, staff.anchors) for staff in staffs]
+
+
+class _PendingStaff:
+    """A RawStaff under assembly: same lines/anchors/merge rule, no outline yet.
+
+    Unlike RawStaff, equality is identity, so list.remove removes this staff rather
+    than the first staff whose outline happens to compare equal.
+    """
+
+    __slots__ = ("staff_id", "lines", "anchors")
+
+    def __init__(self, staff_id: int, lines: list[StaffLineSegment], anchors: list[StaffAnchor]):
+        self.staff_id = staff_id
+        self.lines = lines
+        self.anchors = anchors
+
+    def merge(self, other: "_PendingStaff") -> "_PendingStaff":
+        lines = [other.lines[i].merge(line) for i, line in enumerate(self.lines)]
+        return _PendingStaff(self.staff_id, lines, self.anchors + other.anchors)
 
 
 def remove_duplicate_staffs(staffs: list[RawStaff]) -> list[RawStaff]:
