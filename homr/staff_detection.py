@@ -41,12 +41,25 @@ class StaffLineSegment(DebugDrawable):
         self.max_x = max([line.center[0] + line.size[0] / 2 for line in staff_fragments])
         self.min_y = min([line.center[1] - line.size[1] / 2 for line in staff_fragments])
         self.max_y = max([line.center[1] + line.size[1] / 2 for line in staff_fragments])
+        self._fragment_set: set[RotatedBoundingBox] | None = None
+
+    @property
+    def fragment_set(self) -> set[RotatedBoundingBox]:
+        # Segments are never mutated after construction, so the set is built once
+        # instead of on every subset test (the hashes of the boxes are not cached).
+        if self._fragment_set is None:
+            self._fragment_set = set(self.staff_fragments)
+        return self._fragment_set
 
     def merge(self, other: "StaffLineSegment") -> "StaffLineSegment":
         staff_lines = self.staff_fragments.copy()
+        # Same equality as the list membership test it replaces (hash agrees with
+        # __eq__), without comparing each fragment against every kept fragment.
+        seen = set(staff_lines)
         for fragment in other.staff_fragments:
-            if fragment not in staff_lines:
+            if fragment not in seen:
                 staff_lines.append(fragment)
+                seen.add(fragment)
         return StaffLineSegment(self.debug_id, staff_lines)
 
     def get_at(self, x: float) -> RotatedBoundingBox | None:
@@ -172,8 +185,7 @@ class RawStaff(RotatedBoundingBox):
 def get_staff_for_anchor(anchor: StaffAnchor, staffs: list[RawStaff]) -> RawStaff | None:
     for staff in staffs:
         for i, anchor_line in enumerate(anchor.staff_lines):
-            line_requirement = set(anchor_line.staff_fragments)
-            if line_requirement.issubset(set(staff.lines[i].staff_fragments)):
+            if anchor_line.fragment_set.issubset(staff.lines[i].fragment_set):
                 return staff
     return None
 
@@ -187,6 +199,10 @@ def find_raw_staffs_by_connecting_line_fragments(
     """
     staffs: list[RawStaff] = []
     staff_id = 0
+    # Many anchors share a staff zone and unit size. connect_staff_lines is a pure
+    # function of its inputs and its segments are never mutated, so identical
+    # inputs (the same fragment objects in the same order) reuse one result.
+    connected_by_input: dict[tuple[tuple[int, ...], float], list[StaffLineSegment]] = {}
     for anchor in anchors:
         existing_staff = get_staff_for_anchor(anchor, staffs)
         fragments = [
@@ -194,13 +210,15 @@ def find_raw_staffs_by_connecting_line_fragments(
             for fragment in staff_fragments
             if fragment.center[1] >= anchor.zone.start and fragment.center[1] <= anchor.zone.stop
         ]
-        connected = connect_staff_lines(fragments, anchor.average_unit_size)
+        key = (tuple(id(fragment) for fragment in fragments), anchor.average_unit_size)
+        connected = connected_by_input.get(key)
+        if connected is None:
+            connected = connect_staff_lines(fragments, anchor.average_unit_size)
+            connected_by_input[key] = connected
         staff_lines: list[StaffLineSegment] = []
         for anchor_line in anchor.staff_lines:
-            line_requirement = set(anchor_line.staff_fragments)
-            matching_anchor = [
-                line for line in connected if line_requirement.issubset(set(line.staff_fragments))
-            ]
+            line_requirement = anchor_line.fragment_set
+            matching_anchor = [line for line in connected if line_requirement.issubset(line.fragment_set)]
             if len(matching_anchor) == 1:
                 staff_lines.extend(matching_anchor)
             else:
