@@ -68,6 +68,30 @@ class StructuralService:
                 image.verify()
         except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
             raise RequestError(400, 'invalid_png') from None
+        def invoke(directory):
+            path = Path(directory) / 'source.png'
+            path.write_bytes(data)  # Exact uploaded PNG, never recompressed or resized here.
+            return self.detector(path, model_path=self.model)
+        return self._run(digest, invoke, received, profile_cpu)
+
+    def detect_pixels(self, authorization, rgb, digest, *, mask_format='png', profile_cpu=False):
+        """Same detection from already-decoded RGB pixels (local process callers only).
+
+        digest is the SHA-256 of the exact raw pixel bytes the caller verified.
+        """
+        import numpy as np
+        received = perf_counter()
+        if not compare_digest(authorization or '', 'Bearer ' + self.token):
+            raise RequestError(401, 'unauthorized')
+        if (not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3
+                or rgb.shape[0] * rgb.shape[1] > MAX_PIXELS or max(rgb.shape[:2]) > 16000 or min(rgb.shape[:2]) < 1):
+            raise RequestError(400, 'invalid_pixels')
+        def invoke(directory):
+            return self.detector(Path(directory) / 'source.rgb', model_path=self.model, rgb=rgb,
+                                 source_sha256=digest, mask_format=mask_format)
+        return self._run(digest, invoke, received, profile_cpu)
+
+    def _run(self, digest, invoke, received, profile_cpu):
         started = perf_counter()
         # The loaded model session is shared; image and geometry results are not cached.
         # Serialise inference per CPU instance; Azure scales independent instances.
@@ -79,8 +103,6 @@ class StructuralService:
                 if self.detector is None:
                     from structural.detector import detect
                     self.detector = detect
-                path = Path(directory) / 'source.png'
-                path.write_bytes(data)  # Exact uploaded PNG, never recompressed or resized here.
                 probe = None
                 if profile_cpu:
                     from structural.cpu_profile import CPUProbe
@@ -89,7 +111,7 @@ class StructuralService:
                     except Exception:
                         probe = None
                 detector_started = perf_counter()
-                result = self.detector(path, model_path=self.model)
+                result = invoke(directory)
                 detector_seconds = perf_counter()-detector_started
                 cpu_profile = None
                 if probe is not None:

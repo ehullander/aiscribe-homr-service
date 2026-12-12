@@ -35,10 +35,10 @@ def serve():
             with watch_slow_call('homr_prediction',dict(request_context,
                     worker_id=service.worker_id,shape=list(prepared.shape),pid=os.getpid())):
                 return _predict(prepared,model,session=observed_session,batch_size=None)
-        def detector(path,model_path):
+        def detector(path,model_path,**options):
             cv2.setRNGSeed(0)
             observed_session.begin_request()
-            args=dict(model_path=model_path,predictor=predict)
+            args=dict(model_path=model_path,predictor=predict,**options)
             details=None
             if diagnostic_request:
                 from structural.diagnostics import observe
@@ -52,6 +52,7 @@ def serve():
             preloader=lambda _:session,source_url=os.environ.get('HOMR_SOURCE_URL',''))
         service.prepare()
     output.write(json.dumps(dict(ready=True,model_sha256=MODEL_SHA256,provider='CUDAExecutionProvider',
+        input_formats=['png','rgb8'],mask_formats=['png','packbits'],
         cpu_config=dict(opencv_threads=cv2.getNumThreads(),ort_intra_threads=session.get_session_options().intra_op_num_threads,
                         ort_inter_threads=session.get_session_options().inter_op_num_threads)))+'\n');output.flush()
     for line in sys.stdin:
@@ -59,15 +60,28 @@ def serve():
         try:
             request=json.loads(line)
             source=Path(request['source']).resolve()
-            if not source.is_relative_to(Path('/tmp').resolve()) or not source.is_file():
+            if (not any(source.is_relative_to(Path(root).resolve()) for root in ('/tmp','/dev/shm'))
+                    or not source.is_file()):
                 raise ValueError('Invalid local image path')
             data=source.read_bytes()
             if sha256(data).hexdigest()!=request['sha256']:raise ValueError('Image identity changed')
             diagnostic_request=request.get('profile_cpu') is True
             request_context=dict(request_id=str(request.get('id',''))[:96],
                                  job_id=str(request.get('job_id',''))[:96])
+            pixels=request.get('pixels')
             with redirect_stdout(sys.stderr):
-                result=service.detect('Bearer local-process-only-token-000000000000',data,request['sha256'])
+                if pixels is None:
+                    result=service.detect('Bearer local-process-only-token-000000000000',data,request['sha256'])
+                else:
+                    # Raw RGB rows written by the local pipeline: no PNG encode or decode.
+                    import numpy as np
+                    shape=pixels.get('shape')
+                    if (pixels.get('format')!='rgb8' or not isinstance(shape,list) or len(shape)!=3 or shape[2]!=3
+                            or not all(type(v) is int and v>0 for v in shape) or len(data)!=shape[0]*shape[1]*3):
+                        raise ValueError('Invalid raw pixel request')
+                    rgb=np.frombuffer(data,dtype=np.uint8).reshape(shape)
+                    result=service.detect_pixels('Bearer local-process-only-token-000000000000',rgb,request['sha256'],
+                                                 mask_format=request.get('mask_format','png'))
             result.update(source=str(source),runtime='runpod-cuda')
             reply=dict(id=request['id'],result=result)
         except Exception as error:

@@ -120,7 +120,16 @@ def _staff_anchor_candidates(bars, fragments):
     return candidates
 
 
-def detect(source: Path, *, model_path: Path | None=None, predictor=None):
+def detect(source: Path, *, model_path: Path | None=None, predictor=None, rgb=None, source_sha256=None, mask_format='png'):
+    """Detect staff geometry from an image file, or from already-decoded RGB pixels.
+
+    rgb (H x W x 3 uint8, RGB order) must equal the decoded file; it skips a PNG
+    decode when the caller already holds the pixels. source_sha256 then names the
+    bytes the caller verified, since source may not be a PNG. mask_format 'packbits'
+    returns the note-ink mask as np.packbits rows instead of a PNG (same pixels,
+    no zlib work on either side).
+    """
+    if mask_format not in ('png','packbits'):raise ValueError('Unsupported mask format')
     started=perf_counter()
     if available():
         from .native_cv import install
@@ -134,9 +143,13 @@ def detect(source: Path, *, model_path: Path | None=None, predictor=None):
     from homr.staff_detection import break_wide_fragments,detect_staff,make_lines_stronger
     from .barline_fusion import ordered_staff_trace
     model=_verify_model(model_path or _model_path())
-    with Image.open(source) as image:original=np.asarray(image.convert('RGB'))[:,:,::-1].copy()
+    if rgb is None:
+        with Image.open(source) as image:original=np.asarray(image.convert('RGB'))[:,:,::-1].copy()
+    else:
+        if rgb.dtype!=np.uint8 or rgb.ndim!=3 or rgb.shape[2]!=3:raise ValueError('Expected H x W x 3 uint8 RGB pixels')
+        original=rgb[:,:,::-1].copy()
     prepared=resize_image(original)
-    source_hash=hashlib.sha256(source.read_bytes()).hexdigest()
+    source_hash=source_sha256 or hashlib.sha256(source.read_bytes()).hexdigest()
     prediction_started=perf_counter()
     prediction=(predictor or _predict)(prepared,model)
     prediction_seconds=perf_counter()-prediction_started
@@ -198,10 +211,15 @@ def detect(source: Path, *, model_path: Path | None=None, predictor=None):
             draw.polygon([tuple(map(float,p)) for p in
                           (n.stem.top_left,n.stem.top_right,n.stem.bottom_right,n.stem.bottom_left)],fill=1)
     mask=(prediction.notehead>0)&np.asarray(supported,dtype=bool)
-    stream=BytesIO();Image.fromarray(mask.astype(np.uint8)*255).save(stream,format='PNG')
+    if mask_format=='packbits':
+        note_ink_mask=dict(packbits_base64=base64.b64encode(np.packbits(mask,axis=1).tobytes()).decode('ascii'),
+                           width=int(mask.shape[1]),height=int(mask.shape[0]))
+    else:
+        stream=BytesIO();Image.fromarray(mask.astype(np.uint8)*255).save(stream,format='PNG')
+        note_ink_mask=dict(png_base64=base64.b64encode(stream.getvalue()).decode('ascii'))
+    note_ink_mask.update(source_width=original.shape[1],source_height=original.shape[0])
     result=dict(source=str(source.resolve()),source_sha256=source_hash,
-                note_ink_mask=dict(png_base64=base64.b64encode(stream.getvalue()).decode('ascii'),
-                                   source_width=original.shape[1],source_height=original.shape[0]),
+                note_ink_mask=note_ink_mask,
                 engine='homr-structural',version='0.7.0',model_sha256=MODEL_SHA256,
                 runtime='native-ios-cpu' if available() else 'desktop-cpu',systems=rows,
                 staff_anchor_recovery_count=len(anchor_candidates)-len(bars),
