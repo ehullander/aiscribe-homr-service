@@ -18,7 +18,7 @@ def serve():
             raise RuntimeError('HOMR source identity mismatch')
         import cv2
         configured_threads=os.environ.get('JAMSCRIBE_CPU_THREADS')
-        if configured_threads not in (None, '', '2', '4', '8'):
+        if configured_threads not in (None, '', *(str(n) for n in range(1, 9))):
             raise ValueError('Invalid worker CPU thread setting')
         if configured_threads:cv2.setNumThreads(int(configured_threads))
         from service import StructuralService,MODEL_SHA256
