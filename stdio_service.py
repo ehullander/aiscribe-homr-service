@@ -25,16 +25,20 @@ def serve():
         from structural.detector import detect,_predict
         from structural.runtime import session_for
         model=Path(__file__).parent/'models/segnet.onnx'
-        session=session_for(model,'CUDAExecutionProvider')
+        from structural.decoder_tap import DecoderTap
+        session=session_for(model,'CUDAExecutionProvider', decoder=True)
         from structural.inference_trace import ObservedSession
         from structural.slow_call import watch_slow_call
         observed_session=ObservedSession(session)
         diagnostic_request=False
         request_context={}
+        tap = None
         def predict(prepared,model):
             with watch_slow_call('homr_prediction',dict(request_context,
                     worker_id=service.worker_id,shape=list(prepared.shape),pid=os.getpid())):
-                return _predict(prepared,model,session=observed_session,batch_size=None)
+                feed = (DecoderTap(observed_session, tap, prepared.shape)
+                        if tap is not None else observed_session)
+                return _predict(prepared,model,session=feed,batch_size=None)
         def detector(path,model_path,**options):
             cv2.setRNGSeed(0)
             observed_session.begin_request()
@@ -63,6 +67,12 @@ def serve():
             if (not any(source.is_relative_to(Path(root).resolve()) for root in ('/tmp','/dev/shm'))
                     or not source.is_file()):
                 raise ValueError('Invalid local image path')
+            tap = None
+            if request.get('decoder'):
+                target = Path(request['decoder']).resolve()
+                if target.name != 'tiles.npy' or not target.is_relative_to(Path('/tmp').resolve()) or not target.parent.name.startswith('cp5-decoder-'):
+                    raise ValueError('Invalid local decoder destination')
+                tap = target
             data=source.read_bytes()
             if sha256(data).hexdigest()!=request['sha256']:raise ValueError('Image identity changed')
             diagnostic_request=request.get('profile_cpu') is True

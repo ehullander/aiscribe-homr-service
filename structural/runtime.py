@@ -7,7 +7,7 @@ import os
 
 
 @lru_cache(maxsize=2)
-def session_for(model, provider='CPUExecutionProvider'):
+def session_for(model, provider='CPUExecutionProvider', *, decoder=False):
     import onnxruntime as ort
     if provider not in ('CPUExecutionProvider','CUDAExecutionProvider'):
         raise ValueError('Unsupported inference provider')
@@ -35,7 +35,8 @@ def session_for(model, provider='CPUExecutionProvider'):
         if search:
             settings['cudnn_conv_algo_search'] = search
         providers = [(provider, settings)]
-    session = ort.InferenceSession(str(model), sess_options=options, providers=providers)
+    from .decoder_tap import decoder_model
+    session = ort.InferenceSession(decoder_model(model) if decoder else str(model), sess_options=options, providers=providers)
     if provider == 'CUDAExecutionProvider' and session.get_providers()[0] != provider:
         raise RuntimeError('CUDA inference provider did not initialize')
     return session
