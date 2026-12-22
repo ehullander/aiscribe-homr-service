@@ -51,7 +51,23 @@ def warmup():
                 total_seconds=round(finished-started, 6))
 
 
-def _predict(prepared, model, *, session=None, batch_size=2):
+class TileBuffer:
+    """Grow-only input storage owned by one serial stdio worker.
+
+    The session consumes the active prefix synchronously. Never share a buffer
+    between simultaneous requests or keep views after the next prediction.
+    """
+    def __init__(self):
+        self._batch = None
+
+    def acquire(self, capacity, window):
+        batch = self._batch
+        if batch is None or len(batch) < capacity or batch.shape[2] != window:
+            self._batch = np.empty((capacity, 3, window, window), dtype=np.float32)
+        return self._batch[:capacity]
+
+
+def _predict(prepared, model, *, session=None, batch_size=2, tile_buffer=None):
     from homr.model import InputPredictions
     import cv2
     preprocessed=cv2.createCLAHE(clipLimit=1.0,tileGridSize=(8,8)).apply(cv2.cvtColor(prepared,cv2.COLOR_BGR2GRAY))
@@ -71,7 +87,7 @@ def _predict(prepared, model, *, session=None, batch_size=2):
     capacity=tile_count if batch_size is None or batch_size<=0 else min(batch_size,tile_count)
     # Cut directly into the contiguous inference input. Previously every tile
     # was allocated separately and np.stack copied the whole page a second time.
-    batch=np.empty((capacity,3,window,window),dtype=np.float32)
+    batch=(tile_buffer if tile_buffer is not None else TileBuffer()).acquire(capacity, window)
     positions=[]
     def flush():
         if not positions:return
@@ -84,7 +100,11 @@ def _predict(prepared, model, *, session=None, batch_size=2):
         y=max(0,min(yy,height-window))
         for xx in range(0,max(width,window),window):
             x=max(0,min(xx,width-window));h=min(window,height-y);w=min(window,width-x)
-            tile=batch[len(positions)];tile.fill(255)
+            tile=batch[len(positions)]
+            # Edge windows slide inward. Only a dimension smaller than the
+            # window needs padding. Always overwrite every active element.
+            if h < window or w < window:
+                tile.fill(255)
             tile[:,:h,:w]=preprocessed[y:y+h,x:x+w]
             positions.append((y,x,h,w))
             if len(positions)==capacity:flush()

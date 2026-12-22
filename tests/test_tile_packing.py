@@ -3,12 +3,26 @@ import unittest
 import cv2
 import numpy as np
 
-from structural.detector import _predict
+from structural.detector import TileBuffer, _predict
 
 
 class TilePackingTests(unittest.TestCase):
+    def test_buffer_is_private_and_reuses_only_the_active_prefix(self):
+        first, second = TileBuffer(), TileBuffer()
+        original = first.acquire(2, 320)
+        self.assertFalse(np.shares_memory(original, second.acquire(2, 320)))
+        grown = first.acquire(6, 320)
+        self.assertEqual(grown.shape, (6, 3, 320, 320))
+        for count in (6, 1, 4, 6):
+            active = first.acquire(count, 320)
+            self.assertEqual(len(active), count)
+            self.assertEqual(active.ctypes.data, grown.ctypes.data)
+            self.assertTrue(active.flags.c_contiguous)
+
     def test_tensors_match_original_padded_tiles_at_every_batch_boundary(self):
-        for shape in ((91, 147, 3), (640, 960, 3), (641, 801, 3)):
+        workspace = TileBuffer()
+        for shape in ((91, 147, 3), (640, 960, 3), (641, 801, 3),
+                      (91, 647, 3), (960, 147, 3), (320, 320, 3)):
             image = np.random.default_rng(12).integers(0, 256, shape, dtype=np.uint8)
             gray = cv2.createCLAHE(clipLimit=1.0, tileGridSize=(8, 8)).apply(
                 cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
@@ -38,7 +52,12 @@ class TilePackingTests(unittest.TestCase):
                                                     (len(batch), 6, 320, 320))]
 
                     self_outer = self
-                    _predict(image, 'unused', session=Session(), batch_size=batch_size)
+                    # Poison retained storage to catch stale pixels, including
+                    # padding when only one image dimension is short.
+                    if workspace._batch is not None:
+                        workspace._batch.fill(np.nan)
+                    _predict(image, 'unused', session=Session(), batch_size=batch_size,
+                             tile_buffer=workspace)
                     np.testing.assert_array_equal(np.concatenate(batches), expected)
                     self.assertLessEqual(max(map(len, batches)), batch_size or len(expected))
 

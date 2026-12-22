@@ -22,7 +22,7 @@ def serve():
             raise ValueError('Invalid worker CPU thread setting')
         if configured_threads:cv2.setNumThreads(int(configured_threads))
         from service import StructuralService,MODEL_SHA256
-        from structural.detector import detect,_predict
+        from structural.detector import TileBuffer,detect,_predict
         from structural.runtime import session_for
         model=Path(__file__).parent/'models/segnet.onnx'
         from structural.decoder_tap import DecoderTap
@@ -33,12 +33,13 @@ def serve():
         diagnostic_request=False
         request_context={}
         tap = None
+        tile_buffer = TileBuffer()
         def predict(prepared,model):
             with watch_slow_call('homr_prediction',dict(request_context,
                     worker_id=service.worker_id,shape=list(prepared.shape),pid=os.getpid())):
                 feed = (DecoderTap(observed_session, tap, prepared.shape)
                         if tap is not None else observed_session)
-                return _predict(prepared,model,session=feed,batch_size=None)
+                return _predict(prepared,model,session=feed,batch_size=None,tile_buffer=tile_buffer)
         def detector(path,model_path,**options):
             cv2.setRNGSeed(0)
             observed_session.begin_request()
