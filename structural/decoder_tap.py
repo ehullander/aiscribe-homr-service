@@ -37,20 +37,18 @@ class DecoderTap:
         gray = inputs['input'][:, 0]
         if decoder.shape != (len(gray), 16, 320, 320) or not np.isfinite(decoder).all():
             raise ValueError('Invalid decoder output')
-        # An exclusive file in a request-owned temporary directory, outside
-        # the service reply. Keep the decoder in float32 until after sampling.
-        with self.destination.open('xb') as target:
-            np.save(target, np.asarray(self.shape[:2], dtype=np.int32), allow_pickle=False)
-            np.save(target, gray.astype('uint8'), allow_pickle=False)
-            # Use the original logits to keep the hard labels and the unthresholded
-            # notehead channel at the same grid locations, including repeated edges.
-            labels = np.empty(gray.shape, dtype=np.uint8)
-            soft = np.empty(gray.shape, dtype=np.float32)
-            for i, scores in enumerate(original):
-                labels[i] = scores.argmax(axis=0)
-                probs = np.exp(scores - scores.max(axis=0, keepdims=True))
-                soft[i] = probs[2] / probs.sum(axis=0)
-            np.save(target, labels, allow_pickle=False)
-            np.save(target, soft, allow_pickle=False)
-            np.save(target, decoder, allow_pickle=False)
+        # Copy gray before the next prediction reuses the input storage.
+        pixels = gray.astype('uint8')
+        labels = np.empty(gray.shape, dtype=np.uint8)
+        soft = np.empty(gray.shape, dtype=np.float32)
+        for i, scores in enumerate(original):
+            labels[i] = scores.argmax(axis=0)
+            probs = np.exp(scores - scores.max(axis=0, keepdims=True))
+            soft[i] = probs[2] / probs.sum(axis=0)
+        if hasattr(self.destination, 'capture'):
+            self.destination.capture(self.shape, pixels, labels, soft, decoder)
+        else:
+            with self.destination.open('xb') as target:
+                for value in (np.asarray(self.shape[:2], dtype=np.int32), pixels, labels, soft, decoder):
+                    np.save(target, value, allow_pickle=False)
         return [original]

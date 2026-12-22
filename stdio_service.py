@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import socket
 
 
 def serve():
@@ -26,6 +27,10 @@ def serve():
         from structural.runtime import session_for
         model=Path(__file__).parent/'models/segnet.onnx'
         from structural.decoder_tap import DecoderTap
+        from structural.decoder_bands import ResidentBatch, send_rows
+        batches = {}
+        fd = os.environ.pop('HOMR_ROW_FD', None)
+        stream = socket.socket(fileno=int(fd)) if fd is not None else None
         session=session_for(model,'CUDAExecutionProvider', decoder=True)
         from structural.inference_trace import ObservedSession
         from structural.slow_call import watch_slow_call
@@ -57,19 +62,31 @@ def serve():
             preloader=lambda _:session,source_url=os.environ.get('HOMR_SOURCE_URL',''))
         service.prepare()
     output.write(json.dumps(dict(ready=True,model_sha256=MODEL_SHA256,provider='CUDAExecutionProvider',
-        input_formats=['png','rgb8'],mask_formats=['png','packbits'],
+        resident_rows=stream is not None, input_formats=['png','rgb8'],mask_formats=['png','packbits'],
         cpu_config=dict(opencv_threads=cv2.getNumThreads(),ort_intra_threads=session.get_session_options().intra_op_num_threads,
                         ort_inter_threads=session.get_session_options().inter_op_num_threads)))+'\n');output.flush()
     for line in sys.stdin:
         request={}
+        tap = None
         try:
             request=json.loads(line)
+            if request.get('release'):
+                batches.pop(request['release'], None)
+                output.write(json.dumps(dict(id=request['id'], released=True))+'\n')
+                output.flush()
+                continue
+            if request.get('rows'):
+                send_rows(stream, output, request, batches)
+                continue
             source=Path(request['source']).resolve()
             if (not any(source.is_relative_to(Path(root).resolve()) for root in ('/tmp','/dev/shm'))
                     or not source.is_file()):
                 raise ValueError('Invalid local image path')
-            tap = None
-            if request.get('decoder'):
+            if request.get('resident'):
+                if stream is None or request['id'] in batches:
+                    raise ValueError('Invalid decoder request')
+                tap = ResidentBatch()
+            elif request.get('decoder'):
                 target = Path(request['decoder']).resolve()
                 if target.name != 'tiles.npy' or not target.is_relative_to(Path('/tmp').resolve()) or not target.parent.name.startswith('cp5-decoder-'):
                     raise ValueError('Invalid local decoder destination')
@@ -95,8 +112,12 @@ def serve():
                                                  mask_format=request.get('mask_format','png'))
             result.update(source=str(source),runtime='runpod-cuda')
             reply=dict(id=request['id'],result=result)
+            if isinstance(tap, ResidentBatch):
+                reply['height'] = tap.height
+                batches[request['id']] = tap
         except Exception as error:
             reply=dict(id=request.get('id'),error=type(error).__name__)
+        tap = None
         output.write(json.dumps(reply,allow_nan=False)+'\n');output.flush()
 
 
