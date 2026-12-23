@@ -9,6 +9,7 @@ import ctypes
 import numpy as np
 
 HANDLE_BYTES = 64
+PEER_ACCESS = 1  # CU_IPC_MEM_PEER_ACCESS; the driver refused 0 on a 4090
 
 
 class _Handle(ctypes.Structure):
@@ -49,7 +50,7 @@ class SharedSlots:
         try:
             base = ctypes.c_uint64()
             value = _Handle.from_buffer_copy(handle)
-            self._check(cuda.cuIpcOpenMemHandle_v2(ctypes.byref(base), value, 0))
+            self._check(cuda.cuIpcOpenMemHandle_v2(ctypes.byref(base), value, PEER_ACCESS))
             return base.value
         finally:
             cuda.cuCtxPopCurrent_v2(ctypes.byref(ctypes.c_void_p()))

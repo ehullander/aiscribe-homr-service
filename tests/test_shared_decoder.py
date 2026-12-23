@@ -55,6 +55,7 @@ class SharedDecoderTest(unittest.TestCase):
 
         def opened(base, handle, flags):
             base._obj.value = 1 << 33
+            self.assertEqual(flags, 1)
             self.assertEqual(ctypes.string_at(ctypes.byref(handle), 64), bytes(range(64)))
             return 0
         cuda.cuIpcOpenMemHandle_v2.side_effect = opened
