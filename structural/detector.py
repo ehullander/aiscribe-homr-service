@@ -10,6 +10,7 @@ import sys
 import numpy as np
 from PIL import Image
 
+NO_NOTEHEADS = 'No noteheads available to size staff geometry'
 MODEL_SHA256='6ed36640db4ef5d223098b6d5efe4eda97c66b24a2c72faab8a018c749003a8d'
 _verified_models=set()
 
@@ -183,7 +184,7 @@ def detect(source: Path, *, model_path: Path | None=None, predictor=None, rgb=No
     stems=create_rotated_bounding_boxes(prediction.stems_rest)
     candidates=create_rotated_bounding_boxes(prepare_bar_line_image(prediction.stems_rest),skip_merging=True,min_size=(1,5))
     notes=combine_noteheads_with_stems(heads,stems)
-    if not notes:raise ValueError('No noteheads available to size staff geometry')
+    if not notes:raise ValueError(NO_NOTEHEADS)
     unit=float(np.median([n.notehead.size[1] for n in notes]))
     noteheads=[n.notehead for n in notes];note_stems=[n.stem for n in notes if n.stem is not None]
     from homr.bounding_boxes import overlapping_any

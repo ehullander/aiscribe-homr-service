@@ -11,6 +11,20 @@ import sys
 import socket
 
 
+def _run_detector(detect, path, args, tap):
+    # The decoder batch is complete before staff geometry is computed. Preserve
+    # it for the caller's existing OpenCV fallback without inventing geometry.
+    from structural.detector import NO_NOTEHEADS
+    try:
+        return detect(path, **args)
+    except ValueError as exc:
+        if tap is None or exc.args != (NO_NOTEHEADS,):
+            raise
+        if not (tap.is_file() if isinstance(tap, Path) else hasattr(tap, 'height')):
+            raise
+        return dict(decoder_only='no_noteheads')
+
+
 def serve():
     output=sys.stdout
     with redirect_stdout(sys.stderr):
@@ -54,9 +68,9 @@ def serve():
             details=None
             if diagnostic_request:
                 from structural.diagnostics import observe
-                result,details=observe(detect,path,**args)
+                result,details=observe(_run_detector,detect,path,args,tap)
             else:
-                result=detect(path,**args)
+                result=_run_detector(detect,path,args,tap)
             result['inference_profile']=dict(calls=observed_session.calls)
             if details is not None:result['inference_profile']['diagnostic']=details
             return result
