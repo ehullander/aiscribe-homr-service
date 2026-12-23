@@ -71,7 +71,7 @@ class TileBuffer:
 def _predict(prepared, model, *, session=None, batch_size=2, tile_buffer=None):
     from homr.model import InputPredictions
     import cv2
-    preprocessed=cv2.createCLAHE(clipLimit=1.0,tileGridSize=(8,8)).apply(cv2.cvtColor(prepared,cv2.COLOR_BGR2GRAY))
+    preprocessed=cv2.createCLAHE(clipLimit=1.0,tileGridSize=(8,8)).apply(prepared if prepared.ndim==2 else cv2.cvtColor(prepared,cv2.COLOR_BGR2GRAY))
     if available():
         import _aiscribe_vision
         from .native_cv import unpack
@@ -126,19 +126,26 @@ def _staff_anchor_candidates(bars, fragments):
     Retry an unsupported anchor one staff spacing to either side, retaining
     HOMR's existing five-line, parallelism, and endpoint checks. These proxies
     are used only for staff assembly; exported bar positions remain original.
+
+    Returns the candidates and their anchors, which staff assembly needs next.
     """
+    from homr.bounding_boxes import BoundingBoxIndex
     from homr.staff_detection import find_staff_anchors
-    candidates=list(bars)
+    index=BoundingBoxIndex(fragments)
+    candidates=list(bars);anchors=[];recovered=[]
     for bar in bars:
-        if find_staff_anchors(fragments,[bar],are_clefs=False):
+        found=find_staff_anchors(fragments,[bar],False,index)
+        if found:
+            anchors.extend(found)
             continue
         spacing=max(1,round(float(bar.size[1])/4))
         for offset in (-spacing,spacing):
             candidate=bar.move_to_x_horizontal_by(offset)
-            if find_staff_anchors(fragments,[candidate],are_clefs=False):
-                candidates.append(candidate)
+            found=find_staff_anchors(fragments,[candidate],False,index)
+            if found:
+                candidates.append(candidate);recovered.extend(found)
                 break
-    return candidates
+    return candidates,anchors+recovered
 
 
 def detect(source: Path, *, model_path: Path | None=None, predictor=None, rgb=None, source_sha256=None, mask_format='png'):
@@ -155,7 +162,7 @@ def detect(source: Path, *, model_path: Path | None=None, predictor=None, rgb=No
     if available():
         from .native_cv import install
         install()
-    from homr.resize import resize_image
+    from homr.resize import is_gray,resize_image
     from homr.debug import Debug
     from homr.noise_filtering import filter_predictions
     from homr.bounding_boxes import create_bounding_ellipses,create_rotated_bounding_boxes
@@ -168,8 +175,9 @@ def detect(source: Path, *, model_path: Path | None=None, predictor=None, rgb=No
         with Image.open(source) as image:original=np.asarray(image.convert('RGB'))[:,:,::-1].copy()
     else:
         if rgb.dtype!=np.uint8 or rgb.ndim!=3 or rgb.shape[2]!=3:raise ValueError('Expected H x W x 3 uint8 RGB pixels')
-        original=rgb[:,:,::-1].copy()
-    prepared=resize_image(original)
+        original=rgb[:,:,::-1]
+    # A gray page is one channel three times: resize it once.
+    prepared=resize_image(original[:,:,0].copy() if is_gray(original) else original.copy())
     source_hash=source_sha256 or hashlib.sha256(source.read_bytes()).hexdigest()
     prediction_started=perf_counter()
     prediction=(predictor or _predict)(prepared,model)
@@ -191,8 +199,8 @@ def detect(source: Path, *, model_path: Path | None=None, predictor=None, rgb=No
     on_heads=overlapping_any(candidates,noteheads)
     survivors=[b for b,hit in zip(candidates,on_heads) if not hit]
     bars=detect_bar_lines([b for b,hit in zip(survivors,overlapping_any(survivors,note_stems)) if not hit],unit)
-    anchor_candidates=_staff_anchor_candidates(bars,fragments)
-    staffs=detect_staff(debug,prediction.staff,fragments,clefs,anchor_candidates)
+    anchor_candidates,bar_anchors=_staff_anchor_candidates(bars,fragments)
+    staffs=detect_staff(debug,prediction.staff,fragments,clefs,anchor_candidates,bar_anchors)
     sx=original.shape[1]/prediction.staff.shape[1];sy=original.shape[0]/prediction.staff.shape[0]
     rows=[]
     for number,staff in enumerate(sorted(staffs,key=lambda s:s.min_y),1):

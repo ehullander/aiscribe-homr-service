@@ -16,18 +16,11 @@ from homr.type_definitions import NDArray
 def calculate_edges_of_rotated_rectangle(
     box: cvt.RotatedRect,
 ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]:
-    half_size = np.array([box[1][0] / 2, box[1][1] / 2])
-    center = box[0]
-    top_left = center - half_size
-    bottom_left = center + np.array([-half_size[0], half_size[1]])
-    top_right = center + np.array([half_size[0], -half_size[1]])
-    bottom_right = center + half_size
-    return (
-        (top_left[0], top_left[1]),
-        (bottom_left[0], bottom_left[1]),
-        (top_right[0], top_right[1]),
-        (bottom_right[0], bottom_right[1]),
-    )
+    (x, y), (width, height) = box[0], box[1]
+    half_width, half_height = width / 2, height / 2
+    left, right = x - half_width, x + half_width
+    top, bottom = y - half_height, y + half_height
+    return ((left, top), (left, bottom), (right, top), (right, bottom))
 
 
 def do_polygons_overlap(poly1: cvt.MatLike, poly2: cvt.MatLike) -> bool:
@@ -81,6 +74,14 @@ class AnyPolygon(DebugDrawable):
 
     def __init__(self, polygon: Any):
         self.polygon = polygon
+        if isinstance(polygon, np.ndarray) and polygon.shape == (4, 2) and polygon.dtype == np.int64:
+            # The same bounds for four whole-number corners, without numpy's per-call cost.
+            (x0, y0), (x1, y1), (x2, y2), (x3, y3) = polygon.tolist()
+            left, right = min(x0, x1, x2, x3), max(x0, x1, x2, x3)
+            top, bottom = min(y0, y1, y2, y3), max(y0, y1, y2, y3)
+            pad = max(2.0, max(abs(left), abs(right), abs(top), abs(bottom)) * 1e-6)
+            self._overlap_bounds = (left - pad, top - pad, right + pad, bottom + pad)
+            return
         points = np.asarray(polygon).reshape(-1, 2)
         if len(points) and np.isfinite(points).all():
             # Polygon integer conversion / float32 rectangle arithmetic can
@@ -143,6 +144,20 @@ class BoundingBox(AnyPolygon):
         )
 
 
+def normalized_box(box: cvt.RotatedRect) -> cvt.RotatedRect:
+    """The same rectangle, with its angle within 45 degrees of horizontal."""
+    (x, y), (width, height), angle = box
+    if angle > 135:
+        return ((x, y), (width, height), angle - 180)
+    if angle < -135:
+        return ((x, y), (width, height), angle + 180)
+    if angle > 45:
+        return ((x, y), (height, width), angle - 90)
+    if angle < -45:
+        return ((x, y), (height, width), angle + 90)
+    return ((x, y), (width, height), angle)
+
+
 class AngledBoundingBox(AnyPolygon):
     def __init__(
         self, box: cvt.RotatedRect, contours: cvt.MatLike, polygon: Any, debug_id: int = 0
@@ -150,22 +165,7 @@ class AngledBoundingBox(AnyPolygon):
         super().__init__(polygon)
         self.debug_id = debug_id
         self.contours = contours
-        angle = box[2]
-        self.box: cvt.RotatedRect
-        if angle > 135:
-            angle = angle - 180
-            self.box = ((box[0][0], box[0][1]), (box[1][0], box[1][1]), angle)
-        elif angle < -135:
-            angle = angle + 180
-            self.box = ((box[0][0], box[0][1]), (box[1][0], box[1][1]), angle)
-        elif angle > 45:
-            angle = angle - 90
-            self.box = ((box[0][0], box[0][1]), (box[1][1], box[1][0]), angle)
-        elif angle < -45:
-            angle = angle + 90
-            self.box = ((box[0][0], box[0][1]), (box[1][1], box[1][0]), angle)
-        else:
-            self.box = ((box[0][0], box[0][1]), (box[1][0], box[1][1]), angle)
+        self.box: cvt.RotatedRect = normalized_box(box)
         self.center = self.box[0]
         self.size = self.box[1]
         self._overlap_radius = max(self.size)
@@ -177,6 +177,10 @@ class AngledBoundingBox(AnyPolygon):
 
     def is_overlapping(self, other: AnyPolygon) -> bool:
         if not self._can_shapes_possibly_touch(other):
+            return False
+        # A corner inside the other polygon lies inside both (padded) bounds.
+        a, b = self._overlap_bounds, other._overlap_bounds
+        if a[0] > b[2] or b[0] > a[2] or a[1] > b[3] or b[1] > a[3]:
             return False
         return do_polygons_overlap(self.polygon, other.polygon)
 
@@ -309,7 +313,10 @@ class RotatedBoundingBox(AngledBoundingBox):
         return terms
 
     def get_center_extrapolated(self, x: float) -> float:
-        return (x - self.box[0][0]) * np.tan(self.box[2] / 180 * np.pi) + self.box[0][1]
+        slope = self.__dict__.get("_slope")
+        if slope is None:
+            slope = self._slope = np.tan(self.box[2] / 180 * np.pi)
+        return (x - self.box[0][0]) * slope + self.box[0][1]
 
     def is_overlapping_extrapolated(self, other: "RotatedBoundingBox", unit_size: float) -> bool:
         # Pick left and right by x-coordinate of the first box corner
@@ -412,15 +419,16 @@ def create_rotated_bounding_boxes(
         fitBox = cv2.minAreaRect(countour)
         if not _has_box_valid_size(fitBox):
             continue
-        box = RotatedBoundingBox(fitBox, countour, debug_id=i)
-        if min_size is not None and (box.size[0] < min_size[0] or box.size[1] < min_size[1]):
+        # Test the size before building the box. Most fragments end here.
+        size = normalized_box(fitBox)[1]
+        if min_size is not None and (size[0] < min_size[0] or size[1] < min_size[1]):
             continue
         if max_size is not None:
-            if max_size[0] > 0 and box.size[0] > max_size[0]:
+            if max_size[0] > 0 and size[0] > max_size[0]:
                 continue
-            if max_size[1] > 0 and box.size[1] > max_size[1]:
+            if max_size[1] > 0 and size[1] > max_size[1]:
                 continue
-        boxes.append(box)
+        boxes.append(RotatedBoundingBox(fitBox, countour, debug_id=i))
     if skip_merging:
         return boxes
     if thicken_boxes is not None:

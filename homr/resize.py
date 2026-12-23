@@ -20,6 +20,12 @@ def calc_target_image_size(width: int, height: int) -> tuple[int, int]:
     return tar_w, tar_h
 
 
+def is_gray(image_arr: NDArray) -> bool:
+    """True when a colour array holds one repeated channel, as gray uploads do."""
+    first = image_arr[:, :, 0]
+    return np.array_equal(first, image_arr[:, :, 1]) and np.array_equal(first, image_arr[:, :, 2])
+
+
 def resize_image(image_arr: NDArray) -> NDArray:
     image = Image.fromarray(image_arr)
     tar_w, tar_h = calc_target_image_size(image.size[0], image.size[1])

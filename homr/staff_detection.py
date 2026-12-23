@@ -6,6 +6,7 @@ import numpy as np
 
 from homr import constants, find_peaks
 from homr.bounding_boxes import (
+    BoundingBoxIndex,
     overlapping_any,
     DebugDrawable,
     RotatedBoundingBox,
@@ -290,13 +291,15 @@ def connect_staff_lines(
     tolerance = constants.tolerance_for_staff_line_detection(unit_size)
     max_gap = constants.max_line_gap_size(unit_size)
     result: list[list[RotatedBoundingBox]] = []
-    active_lines_to_check: list[list[RotatedBoundingBox]] = []
+    # Each open line, with the extrapolation terms of its last fragment.
+    active_lines_to_check: list[tuple[list[RotatedBoundingBox], tuple[float, ...]]] = []
     last_cleanup_at_x: float = 0
+    short_line = constants.is_short_line(unit_size)
     while len(sorted_by_right_to_left) > 0:
         current_staff_line: RotatedBoundingBox = sorted_by_right_to_left.pop()
         x = current_staff_line.bottom_left[0]
 
-        if x - last_cleanup_at_x > constants.max_line_gap_size(unit_size):
+        if x - last_cleanup_at_x > max_gap:
             # Remove line ends which are most unlikely to be relevant anymore
             # If their right edge is too far away from the current left edge
             # then it will never be a valid connection anymore
@@ -304,19 +307,17 @@ def connect_staff_lines(
             active_lines_to_check = [
                 item
                 for item in active_lines_to_check
-                if x - item[-1].bottom_right[0] < constants.max_line_gap_size(unit_size)
+                if x - item[0][-1].bottom_right[0] < max_gap
             ]
             last_cleanup_at_x = x
 
-        is_short_line = current_staff_line.box[1][0] < constants.is_short_line(unit_size)
-        if is_short_line:
+        if current_staff_line.box[1][0] < short_line:
             continue
         connected = False
         # Inlined RotatedBoundingBox.is_overlapping_extrapolated(active_line[-1], current)
         # with per-box terms computed once; same operations in the same order.
         current = current_staff_line.extrapolation_terms()
-        for active_line in active_lines_to_check:
-            last = active_line[-1].extrapolation_terms()
+        for position, (active_line, last) in enumerate(active_lines_to_check):
             left, right = (current, last) if last[0] > current[0] else (last, current)
             center_x = (left[1] + right[1]) * 0.5
             if center_x - left[1] - left[2] > max_gap or right[1] - center_x - right[2] > max_gap:
@@ -325,11 +326,12 @@ def connect_staff_lines(
             right_y = (center_x - right[0]) * right[3] + right[4]
             if abs(left_y - right_y) <= tolerance:
                 active_line.append(current_staff_line)
+                active_lines_to_check[position] = active_line, current
                 connected = True
         if not connected:
             new_list = [current_staff_line]
             result.append(new_list)
-            active_lines_to_check.append(new_list)
+            active_lines_to_check.append((new_list, current))
     result_top_to_bottom = sorted(result, key=lambda lines: lines[0].box[0][1])
     connected_lines = [
         StaffLineSegment(i, staff_lines) for i, staff_lines in enumerate(result_top_to_bottom)
@@ -384,15 +386,15 @@ def find_staff_anchors(
     staff_lines: list[RotatedBoundingBox],
     anchor_symbols: list[RotatedBoundingBox],
     are_clefs: bool = False,
+    index: "BoundingBoxIndex | None" = None,
 ) -> list[StaffAnchor]:
     """
     Finds staff anchors by looking for five parallel bar lines which go
     over or interrupt symbols which are always on staffs
     (and never above or beyond them like notes can be).
     """
-    from homr.bounding_boxes import BoundingBoxIndex
     result: list[StaffAnchor] = []
-    staff_index = BoundingBoxIndex(staff_lines)
+    staff_index = BoundingBoxIndex(staff_lines) if index is None else index
 
     for center_symbol in anchor_symbols:
         # As the symbol disconnects the staff lines it's the hardest to detect them at the center.
@@ -461,7 +463,7 @@ def resample_staff_segment(  # noqa: C901
         incomplete = all(center is None for center in axis_center)
         if incomplete:
             continue
-        deltas = np.diff(center_values)
+        deltas = [after - before for before, after in zip(center_values, center_values[1:])]
         non_parallel = [delta < 0.5 * anchor.average_unit_size for delta in deltas]
         for i, invalid in enumerate(non_parallel):
             if invalid:
@@ -664,11 +666,7 @@ def find_horizontal_lines(
     image: NDArray, unit_size: float, line_threshold: float = 0.0
 ) -> list[list[int]]:
     # Split into zones horizontally and detects staff lines separately.
-    count = np.zeros(len(image), dtype=np.uint16)
-    sub_ys, _sub_xs = np.where(image > 0)
-    for y in sub_ys:
-        count[y] += 1
-
+    count = np.count_nonzero(image > 0, axis=1).astype(np.uint16)
     count = np.insert(count, [0, len(count)], [0, 0])
     norm = (count - np.mean(count)) / np.std(count)
     centers, _ = find_peaks.find_peaks(
@@ -725,23 +723,20 @@ def break_wide_fragments(
     for fragment in fragments:
         remaining_fragment = fragment
         while remaining_fragment.size[0] > limit:
-            min_x = min([c[0][0] for c in remaining_fragment.contours])
-            contours_left = [c for c in remaining_fragment.contours if c[0][0] < min_x + limit]
-            contours_right = [c for c in remaining_fragment.contours if c[0][0] >= min_x + limit]
+            points = remaining_fragment.contours
             # sort by x
-            contours_left = sorted(contours_left, key=lambda c: c[0][0])
-            contours_right = sorted(contours_right, key=lambda c: c[0][0])
-            if len(contours_left) == 0 or len(contours_right) == 0:
+            points = points[np.argsort(points[:, 0, 0], kind="stable")]
+            split = int(np.searchsorted(points[:, 0, 0], points[0, 0, 0] + limit))
+            if split == len(points):
                 break
-            # Make sure that the contours remain connected by adding
-            # the first point of the right side to the left side and vice versa
-            contours_left.append(contours_right[0])
-            contours_right.append(contours_left[-1])
+            # Make sure that the contours remain connected by adding the first point of the
+            # right side to the left side. The right side repeats that same point at its end.
+            shared = points[split : split + 1]
             result.append(
-                create_rotated_bounding_box(np.array(contours_left), remaining_fragment.debug_id)
+                create_rotated_bounding_box(points[: split + 1], remaining_fragment.debug_id)
             )
             remaining_fragment = create_rotated_bounding_box(
-                np.array(contours_right), remaining_fragment.debug_id
+                np.concatenate((points[split:], shared)), remaining_fragment.debug_id
             )
         result.append(remaining_fragment)
     return result
@@ -753,20 +748,27 @@ def detect_staff(
     staff_fragments: list[RotatedBoundingBox],
     clefs_keys: list[RotatedBoundingBox],
     likely_bar_or_rests_lines: list[RotatedBoundingBox],
+    bar_anchors: list[StaffAnchor] | None = None,
 ) -> list[Staff]:
     """
     Detect staffs on the image. Staffs can be warped, have gaps and can be interrupted by symbols.
+    bar_anchors, when the caller has them, are find_staff_anchors of likely_bar_or_rests_lines.
     """
-    staff_anchors = find_staff_anchors(staff_fragments, clefs_keys, are_clefs=True)
+    staff_index = BoundingBoxIndex(staff_fragments)
+    staff_anchors = find_staff_anchors(staff_fragments, clefs_keys, True, staff_index)
     eprint("Found " + str(len(staff_anchors)) + " clefs")
 
     possible_other_clefs = predict_other_anchors_from_clefs(staff_anchors, image)
     eprint("Found " + str(len(possible_other_clefs)) + " possible other clefs")
-    staff_anchors.extend(find_staff_anchors(staff_fragments, possible_other_clefs, are_clefs=True))
-
     staff_anchors.extend(
-        find_staff_anchors(staff_fragments, likely_bar_or_rests_lines, are_clefs=False)
+        find_staff_anchors(staff_fragments, possible_other_clefs, True, staff_index)
     )
+
+    if bar_anchors is None:
+        bar_anchors = find_staff_anchors(
+            staff_fragments, likely_bar_or_rests_lines, False, staff_index
+        )
+    staff_anchors.extend(bar_anchors)
 
     staff_anchors = filter_unusual_anchors(staff_anchors)
     eprint("Found " + str(len(staff_anchors)) + " staff anchors")

@@ -5,8 +5,9 @@ def ordered_staff_trace(trace):
     groups = {}
     for point in trace:
         groups.setdefault(float(point['x']), []).append(point)
-    return [dict(x=x, top=float(np.median([p['top'] for p in points])),
-                 bottom=float(np.median([p['bottom'] for p in points])))
+    # Nearly every x has one point, which is its own median.
+    middle = lambda points, key: float(points[0][key]) + 0. if len(points) == 1 else float(np.median([p[key] for p in points]))
+    return [dict(x=x, top=middle(points, 'top'), bottom=middle(points, 'bottom'))
             for x, points in sorted(groups.items())]
 
 

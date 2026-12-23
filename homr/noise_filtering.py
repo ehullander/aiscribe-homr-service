@@ -11,15 +11,15 @@ from homr.type_definitions import NDArray
 def estimate_noise(gray: NDArray) -> int:
     H, W = gray.shape
     M = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]])
-    sigma = np.sum(np.sum(np.absolute(cv2.filter2D(gray, cv2.CV_64F, M)))) / (H * W)
-    return sigma
+    # The response to 8 bit input is an integer of at most 16 * 255, so 16 bits hold it exactly.
+    return cv2.norm(cv2.filter2D(gray, cv2.CV_16S, M), cv2.NORM_L1) / (H * W)
 
 
 def create_noise_grid(gray: NDArray, debug: Debug) -> NDArray | None:
     imgheight, imgwidth = gray.shape
     M, N = imgheight // 20, imgwidth // 20
 
-    debug_image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    debug_image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR) if debug.debug else None
     mask = np.zeros(gray.shape, dtype=np.uint8)
 
     grid = create_grid(gray, M, N)
@@ -46,7 +46,7 @@ def create_grid(gray: NDArray, M: int, N: int) -> NDArray:
 
 
 def apply_noise_filter(
-    grid: NDArray, mask: NDArray, debug_image: NDArray, M: int, N: int
+    grid: NDArray, mask: NDArray, debug_image: NDArray | None, M: int, N: int
 ) -> tuple[int, int]:
     imgheight, imgwidth = mask.shape
     filtered_cells, total_cells = 0, 0
@@ -59,20 +59,22 @@ def apply_noise_filter(
             any_neighbor_above_limit = np.any(np.array(neighbors) > constants.image_noise_limit)
 
             if noise > constants.image_noise_limit and any_neighbor_above_limit:
-                cv2.rectangle(debug_image, (x1, y1), (x2, y2), (0, 255, 255))
                 filtered_cells += 1
+                color = (0, 255, 255)
             else:
                 mask[y1:y2, x1:x2] = 255
-                cv2.rectangle(debug_image, (x1, y1), (x2, y2), (0, 255, 0))
+                color = (0, 255, 0)
 
-            cv2.putText(
-                debug_image,
-                f"{noise:.2f}",
-                (x1 + N // 2, y1 + M // 2),
-                cv2.FONT_HERSHEY_PLAIN,
-                1,
-                (0, 0, 255),
-            )
+            if debug_image is not None:
+                cv2.rectangle(debug_image, (x1, y1), (x2, y2), color)
+                cv2.putText(
+                    debug_image,
+                    f"{noise:.2f}",
+                    (x1 + N // 2, y1 + M // 2),
+                    cv2.FONT_HERSHEY_PLAIN,
+                    1,
+                    (0, 0, 255),
+                )
             total_cells += 1
 
     return filtered_cells, total_cells
