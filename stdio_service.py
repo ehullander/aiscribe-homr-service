@@ -25,6 +25,22 @@ def _run_detector(detect, path, args, tap):
         return dict(decoder_only='no_noteheads')
 
 
+def _warm_prediction(session, tile_buffer):
+    """Prime the page-size CUDA convolutions before advertising this process."""
+    from time import perf_counter
+    import numpy as np
+    start = perf_counter()
+    # Six by nine 320px tiles, the same batch as a 1920 x 2800 page.
+    # The real prediction overwrites every active element of the input.
+    batch = tile_buffer.acquire(54, 320)
+    batch.fill(255)
+    scores, = session.run(['output'], {'input': batch})
+    if (scores.shape != (54, 6, 320, 320) or
+            not np.isfinite(scores[:, :, 160, 160]).all()):
+        raise RuntimeError('Invalid segmentation warm-up')
+    return round(perf_counter() - start, 6)
+
+
 def serve():
     output=sys.stdout
     with redirect_stdout(sys.stderr):
@@ -79,7 +95,8 @@ def serve():
         service=StructuralService('local-process-only-token-000000000000',model,detector=detector,
             preloader=lambda _:session,source_url=os.environ.get('HOMR_SOURCE_URL',''))
         service.prepare()
-    output.write(json.dumps(dict(ready=True,model_sha256=MODEL_SHA256,provider='CUDAExecutionProvider',
+        warmup_seconds = _warm_prediction(session, tile_buffer)
+    output.write(json.dumps(dict(ready=True,warmup_seconds=warmup_seconds,model_sha256=MODEL_SHA256,provider='CUDAExecutionProvider',
         resident_rows=stream is not None, shared_decoder=stream is not None, input_formats=['png','rgb8'],mask_formats=['png','packbits'],
         cpu_config=dict(opencv_threads=cv2.getNumThreads(),ort_intra_threads=session.get_session_options().intra_op_num_threads,
                         ort_inter_threads=session.get_session_options().inter_op_num_threads)))+'\n');output.flush()
