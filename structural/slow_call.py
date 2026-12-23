@@ -14,14 +14,9 @@ def watch_slow_call(stage, details, *, after=8.0, stream=None):
     done = Event()
     reported = Event()
     started_at = monotonic()
-    native_timer = False
-    # One inference runs per process. The native watchdog remains effective
-    # even when a C extension holds the GIL and the Python observer cannot run.
-    try:
-        faulthandler.dump_traceback_later(after, repeat=True, file=stream)
-        native_timer = True
-    except Exception:
-        pass
+    # Keep a single Python observer. A native timer can walk frames while
+    # other threads change them, or while this observer is dumping (#1508).
+    # If a C call holds the GIL, log its elapsed time when it returns.
 
     def observe():
         while not done.wait(after):
@@ -44,11 +39,6 @@ def watch_slow_call(stage, details, *, after=8.0, stream=None):
             pass
         yield
     finally:
-        if native_timer:
-            try:
-                faulthandler.cancel_dump_traceback_later()
-            except Exception:
-                pass
         done.set()
         if started:
             thread.join(timeout=0.05)
