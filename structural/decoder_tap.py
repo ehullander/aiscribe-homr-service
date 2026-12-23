@@ -33,10 +33,16 @@ class DecoderTap:
     def run(self, names, inputs):
         if names != ['output']:
             raise ValueError('Expected the six-class segmentation output')
-        original, decoder = self.session.run(['output', 'relu_26'], inputs)
         gray = inputs['input'][:, 0]
-        if decoder.shape != (len(gray), 16, 320, 320) or not np.isfinite(decoder).all():
-            raise ValueError('Invalid decoder output')
+        expected = (len(gray), 16, 320, 320)
+        slot = getattr(self.destination, 'slot', None)
+        if slot is not None and slot.fits(expected):
+            # The parent checks these values on the GPU, where they stay.
+            original, decoder = self.session.run_into(inputs, expected, slot), None
+        else:
+            original, decoder = self.session.run(['output', 'relu_26'], inputs)
+            if decoder.shape != expected or not np.isfinite(decoder).all():
+                raise ValueError('Invalid decoder output')
         # Copy gray before the next prediction reuses the input storage.
         pixels = gray.astype('uint8')
         labels = np.empty(gray.shape, dtype=np.uint8)

@@ -54,11 +54,22 @@ class RowBuffer:
 
 
 class ResidentBatch:
-    """One request's arrays. Never retain a view of the reusable input buffer."""
+    """One request's arrays. Never retain a view of the reusable input buffer.
+
+    decoder is None when it was written to the parent's GPU slot instead.
+    """
+    def __init__(self, slot=None):
+        self.slot = slot
+
+    @property
+    def shared(self):
+        return self.decoder is None
+
     def capture(self, shape, gray, labels, soft, decoder):
         h, w = shape[:2]
         if (w != 1920 or h < 2 or gray.shape != (6*((h+319)//320),320,320)
-                or decoder.dtype != np.float32 or hasattr(self, 'height')):
+                or (self.slot is None if decoder is None else decoder.dtype != np.float32)
+                or hasattr(self, 'height')):
             raise ValueError('Unexpected decoder grid')
         self.height = h
         self.gray, self.labels, self.soft, self.decoder = gray, labels, soft, decoder
@@ -68,9 +79,12 @@ class ResidentBatch:
         first, duplicate, second = _indices(grid, self.height)
         rows = len(evidence), 1, 1920
         features, gray, labels, soft = (buffer or RowBuffer()).arrays(
-            ((len(grid), 17, 1920), np.float32), (rows, self.gray.dtype),
+            ((len(grid), 1 if self.shared else 17, 1920), np.float32), (rows, self.gray.dtype),
             (rows, self.labels.dtype), (rows, self.soft.dtype))
-        for source, channels in ((self.gray, slice(0, 1)), (self.decoder, slice(1, 17))):
+        sources = [(self.gray, slice(0, 1))]
+        if not self.shared:
+            sources.append((self.decoder, slice(1, 17)))
+        for source, channels in sources:
             for part, values in _rows(source, first):
                 features[part, channels] = values
             for part, values in _rows(source, second):

@@ -42,7 +42,9 @@ def serve():
         model=Path(__file__).parent/'models/segnet.onnx'
         from structural.decoder_tap import DecoderTap
         from structural.decoder_bands import ResidentBatch, RowBuffer, send_rows
+        from structural.shared_decoder import SharedSlots
         batches = {}
+        shared_slots = SharedSlots()
         row_buffer = RowBuffer()
         row_buffer.reserve(160*1024**2)  # a dense page needs about 105 MB
         fd = os.environ.pop('HOMR_ROW_FD', None)
@@ -78,7 +80,7 @@ def serve():
             preloader=lambda _:session,source_url=os.environ.get('HOMR_SOURCE_URL',''))
         service.prepare()
     output.write(json.dumps(dict(ready=True,model_sha256=MODEL_SHA256,provider='CUDAExecutionProvider',
-        resident_rows=stream is not None, input_formats=['png','rgb8'],mask_formats=['png','packbits'],
+        resident_rows=stream is not None, shared_decoder=stream is not None, input_formats=['png','rgb8'],mask_formats=['png','packbits'],
         cpu_config=dict(opencv_threads=cv2.getNumThreads(),ort_intra_threads=session.get_session_options().intra_op_num_threads,
                         ort_inter_threads=session.get_session_options().inter_op_num_threads)))+'\n');output.flush()
     for line in sys.stdin:
@@ -101,7 +103,15 @@ def serve():
             if request.get('resident'):
                 if stream is None or request['id'] in batches:
                     raise ValueError('Invalid decoder request')
-                tap = ResidentBatch()
+                slot = None
+                if request.get('shared'):
+                    try:
+                        slot = shared_slots.open(request['shared'])
+                    except Exception as error:
+                        # The page is still read; its rows travel as before.
+                        print('Shared decoder memory unavailable:', type(error).__name__, error,
+                              file=sys.stderr, flush=True)
+                tap = ResidentBatch(slot)
             elif request.get('decoder'):
                 target = Path(request['decoder']).resolve()
                 if target.name != 'tiles.npy' or not target.is_relative_to(Path('/tmp').resolve()) or not target.parent.name.startswith('cp5-decoder-'):
@@ -130,6 +140,7 @@ def serve():
             reply=dict(id=request['id'],result=result)
             if isinstance(tap, ResidentBatch):
                 reply['height'] = tap.height
+                reply['shared'] = tap.shared
                 batches[request['id']] = tap
         except Exception as error:
             reply=dict(id=request.get('id'),error=type(error).__name__)

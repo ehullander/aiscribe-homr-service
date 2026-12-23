@@ -16,11 +16,18 @@ class ObservedSession:
         self.calls = []
 
     def run(self, names, inputs):
+        return self._observe(inputs, lambda: self.session.run(names, inputs))
+
+    def run_into(self, inputs, shape, slot):
+        from .shared_decoder import run_into
+        return self._observe(inputs, lambda: run_into(self.session, inputs, shape, slot))
+
+    def _observe(self, inputs, run):
         shapes = tuple((name, tuple(value.shape), str(value.dtype))
                        for name, value in sorted(inputs.items()))
         seen_before = shapes in self.seen
         started = self.clock()
-        output = self.session.run(names, inputs)
+        output = run()
         elapsed = self.clock() - started
         self.seen.add(shapes)
         self.calls.append(dict(inputs=[dict(name=name, shape=list(shape), dtype=dtype)
