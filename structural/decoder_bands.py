@@ -21,10 +21,36 @@ def _indices(rows, height):
 
 
 def _rows(batch, indices):
-    # Six tiles across. Gather only selected scanlines, keeping channel order.
+    """Yield (slice, scanlines) for a few rows at a time, in channel order.
+
+    Small pieces reuse ordinary heap memory. One gather of a whole page is a
+    fresh ~100 MB array, which Linux can take seconds to provide (AIScribe #1505).
+    """
+    # Six tiles across.
     view = batch.reshape(-1, 6, *batch.shape[1:]).swapaxes(1, -2)
     channels = batch.shape[1] if batch.ndim == 4 else 1
-    return view[indices].reshape(len(indices[0]), channels, 1920)
+    tiles, rows = indices
+    for start in range(0, len(rows), 8):
+        part = slice(start, start+8)
+        yield part, view[tiles[part], rows[part]].reshape(-1, channels, 1920)
+
+
+class RowBuffer:
+    """Grow-only reply storage for one serial stdio worker."""
+    def __init__(self):
+        self._data = np.empty(0, np.uint8)
+
+    def reserve(self, size):
+        if len(self._data) < size:
+            self._data = np.empty(size, np.uint8)
+            self._data[:] = 0  # take the page faults now, not during a page
+
+    def arrays(self, *layouts):
+        sizes = [int(np.prod(shape))*np.dtype(dtype).itemsize for shape, dtype in layouts]
+        starts = np.cumsum([0] + [-(-size//64)*64 for size in sizes])
+        self.reserve(int(starts[-1]))
+        return [self._data[start:start+size].view(dtype).reshape(shape)
+                for start, size, (shape, dtype) in zip(starts, sizes, layouts)]
 
 
 class ResidentBatch:
@@ -37,32 +63,39 @@ class ResidentBatch:
         self.height = h
         self.gray, self.labels, self.soft, self.decoder = gray, labels, soft, decoder
 
-    def select(self, grid, evidence):
+    def select(self, grid, evidence, buffer=None):
+        """The four arrays. With a shared buffer they last until its next use."""
         first, duplicate, second = _indices(grid, self.height)
-        features = np.empty((len(grid), 17, 1920), np.float32)
-        features[:, :1] = _rows(self.gray, first)
-        features[:, 1:] = _rows(self.decoder, first)
-        if len(duplicate):
-            features[duplicate, :1] += _rows(self.gray, second)
-            features[duplicate, 1:] += _rows(self.decoder, second)
-            features[duplicate] *= .5
+        rows = len(evidence), 1, 1920
+        features, gray, labels, soft = (buffer or RowBuffer()).arrays(
+            ((len(grid), 17, 1920), np.float32), (rows, self.gray.dtype),
+            (rows, self.labels.dtype), (rows, self.soft.dtype))
+        for source, channels in ((self.gray, slice(0, 1)), (self.decoder, slice(1, 17))):
+            for part, values in _rows(source, first):
+                features[part, channels] = values
+            for part, values in _rows(source, second):
+                features[duplicate[part], channels] += values
+        for start in range(0, len(duplicate), 8):
+            features[duplicate[start:start+8]] *= .5
         first, duplicate, second = _indices(evidence, self.height)
-        gray = _rows(self.gray, first)
-        labels = _rows(self.labels, first)
-        soft = _rows(self.soft, first)
-        if len(duplicate):
-            gray[duplicate] = _rows(self.gray, second)
-            labels[duplicate] += _rows(self.labels, second)
-            labels[duplicate] //= 2
-            soft[duplicate] += _rows(self.soft, second)
-            soft[duplicate] *= .5
+        for target, source in ((gray, self.gray), (labels, self.labels), (soft, self.soft)):
+            for part, values in _rows(source, first):
+                target[part] = values
+        for part, values in _rows(self.gray, second):
+            gray[duplicate[part]] = values
+        for part, values in _rows(self.labels, second):
+            labels[duplicate[part]] += values
+            labels[duplicate[part]] //= 2
+        for part, values in _rows(self.soft, second):
+            soft[duplicate[part]] += values
+            soft[duplicate[part]] *= .5
         return features, gray, labels, soft
 
 
-def send_rows(stream, output, request, batches):
+def send_rows(stream, output, request, batches, buffer=None):
     """Write one JSON frame length per array before the private binary reply."""
     import json
-    values = batches[request['rows']].select(request['grid'], request['evidence'])
+    values = batches[request['rows']].select(request['grid'], request['evidence'], buffer)
     sizes = [value.nbytes for value in values]
     output.write(json.dumps(dict(id=request['id'], sizes=sizes))+'\n')
     output.flush()

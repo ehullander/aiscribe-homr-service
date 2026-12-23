@@ -28,6 +28,16 @@ class ResidentTest(unittest.TestCase):
         np.testing.assert_array_equal(labels[:,0,0], [2,2,3])
         self.assertTrue(soft[0,0,0] > soft[1,0,0] > soft[2,0,0])
         self.assertTrue(all(a.size == 0 for a in batch.select([], [])))
+        # Reused storage gives the same rows and keeps nothing from the last use.
+        from structural.decoder_bands import RowBuffer
+        shared = RowBuffer()
+        shared.reserve(1 << 20)
+        batch.select(list(range(500)), list(range(500)), shared)
+        shared._data[:] = 255
+        for grid, evidence in ([179,180,319,320],[0,180,499]), (list(range(500)), [7]), ([], [3]):
+            for a, b in zip(batch.select(grid, evidence), batch.select(grid, evidence, shared), strict=True):
+                self.assertEqual((a.dtype, a.shape), (b.dtype, b.shape))
+                np.testing.assert_array_equal(a, b)
         for selection in ([1,1],[-1],[500],[1.2],[5,3]):
             with self.assertRaises(ValueError):
                 batch.select(selection, [])

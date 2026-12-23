@@ -27,8 +27,10 @@ def serve():
         from structural.runtime import session_for
         model=Path(__file__).parent/'models/segnet.onnx'
         from structural.decoder_tap import DecoderTap
-        from structural.decoder_bands import ResidentBatch, send_rows
+        from structural.decoder_bands import ResidentBatch, RowBuffer, send_rows
         batches = {}
+        row_buffer = RowBuffer()
+        row_buffer.reserve(160*1024**2)  # a dense page needs about 105 MB
         fd = os.environ.pop('HOMR_ROW_FD', None)
         stream = socket.socket(fileno=int(fd)) if fd is not None else None
         session=session_for(model,'CUDAExecutionProvider', decoder=True)
@@ -76,7 +78,7 @@ def serve():
                 output.flush()
                 continue
             if request.get('rows'):
-                send_rows(stream, output, request, batches)
+                send_rows(stream, output, request, batches, row_buffer)
                 continue
             source=Path(request['source']).resolve()
             if (not any(source.is_relative_to(Path(root).resolve()) for root in ('/tmp','/dev/shm'))
