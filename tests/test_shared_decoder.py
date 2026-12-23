@@ -50,7 +50,7 @@ class SharedDecoderTest(unittest.TestCase):
 
     def test_each_handle_is_mapped_once_and_the_context_is_restored(self):
         cuda = Mock()
-        for name in ('cuInit', 'cuDeviceGet', 'cuDevicePrimaryCtxRetain', 'cuCtxPushCurrent', 'cuCtxPopCurrent'):
+        for name in ('cuInit', 'cuDeviceGet', 'cuDevicePrimaryCtxRetain', 'cuCtxPushCurrent_v2', 'cuCtxPopCurrent_v2'):
             getattr(cuda, name).return_value = 0
 
         def opened(base, handle, flags):
@@ -62,12 +62,12 @@ class SharedDecoderTest(unittest.TestCase):
         wire = dict(handle=bytes(range(64)).hex(), offset=512, size=1024)
         self.assertEqual([slots.open(wire).address for _ in range(2)], [(1 << 33)+512]*2)
         cuda.cuIpcOpenMemHandle_v2.assert_called_once()
-        cuda.cuCtxPopCurrent.assert_called_once()
+        cuda.cuCtxPopCurrent_v2.assert_called_once()
         cuda.cuIpcOpenMemHandle_v2.side_effect = None
         cuda.cuIpcOpenMemHandle_v2.return_value = 201
         with self.assertRaisesRegex(RuntimeError, '201'):
             slots.open(dict(wire, handle=bytes(64).hex()))
-        self.assertEqual(cuda.cuCtxPopCurrent.call_count, 2)
+        self.assertEqual(cuda.cuCtxPopCurrent_v2.call_count, 2)
         for bad in dict(wire, offset=-1), dict(wire, size=0), dict(wire, handle='00'):
             with self.assertRaises(ValueError):
                 slots.open(bad)

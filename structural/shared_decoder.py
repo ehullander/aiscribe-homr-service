@@ -43,14 +43,16 @@ class SharedSlots:
             # The primary context is the one ONNX Runtime uses.
             self._check(cuda.cuDevicePrimaryCtxRetain(ctypes.byref(context), device))
             self._context = context
-        self._check(cuda.cuCtxPushCurrent(self._context))
+        # cuda.h maps the plain names to _v2. The unsuffixed symbols are the CUDA 3
+        # API and refuse a primary context with status 201.
+        self._check(cuda.cuCtxPushCurrent_v2(self._context))
         try:
             base = ctypes.c_uint64()
             value = _Handle.from_buffer_copy(handle)
             self._check(cuda.cuIpcOpenMemHandle_v2(ctypes.byref(base), value, 0))
             return base.value
         finally:
-            cuda.cuCtxPopCurrent(ctypes.byref(ctypes.c_void_p()))
+            cuda.cuCtxPopCurrent_v2(ctypes.byref(ctypes.c_void_p()))
 
     def open(self, wire):
         raw = bytes.fromhex(wire['handle'])
